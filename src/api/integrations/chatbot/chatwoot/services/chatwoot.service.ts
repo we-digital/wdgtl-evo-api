@@ -47,6 +47,18 @@ import {
   formatIncomingWhatsappMentions,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-channel-mentions';
 import {
+  buildContactDeliveredRequest,
+  buildProviderAckTimeoutRequest,
+  chunkMessageIds,
+  CoalescedContactDelivered,
+  ContactDeliveredCoalescer,
+  groupAckTimeouts,
+  PROVIDER_ACK_SWEEP_MS,
+  providerAckTimeoutMs,
+  ProviderAckWatchdog,
+  RecentKeys,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-delivered';
+import {
   checkContactReachability,
   CONTACT_REACHABILITY_EVENT,
   ContactReachabilityReply,
@@ -1569,12 +1581,13 @@ export class ChatwootService {
     attempt: number,
     status: number | undefined,
     next: () => Promise<void>,
+    eventPrefix = 'chatwoot_contact_read',
   ): void {
     const delay = nextContactReadDelay(attempt);
     if (delay === null) {
       this.logger.warn(
         JSON.stringify({
-          event: 'chatwoot_contact_read_dropped',
+          event: `${eventPrefix}_dropped`,
           instanceId: instance.instanceId,
           reason,
           status: status ?? null,
@@ -1587,7 +1600,7 @@ export class ChatwootService {
       next().catch((error) =>
         this.logger.warn(
           JSON.stringify({
-            event: 'chatwoot_contact_read_failed',
+            event: `${eventPrefix}_failed`,
             instanceId: instance.instanceId,
             errorClass: error?.name || 'Error',
           }),
@@ -1595,6 +1608,233 @@ export class ChatwootService {
       );
     }, delay);
     timer.unref?.();
+  }
+
+  /**
+   * The customer's phone received our message `key` (WhatsApp DELIVERY_ACK).
+   * Same lookup and retries as reads: by id and direction, so a LID receipt
+   * finds a message stored under the phone JID, and an ack that arrives before
+   * the Chatwoot binding waits for it.
+   */
+  private async forwardWhatsappDelivered(instance: InstanceDto, key: WAMessageKey, attempt: number): Promise<void> {
+    const token = this.configService.get<Chatwoot>('CHATWOOT').READ_STATE_INGRESS_TOKEN;
+    if (!token) return;
+    const retry = (reason: string) =>
+      this.retryContactRead(
+        instance,
+        reason,
+        attempt,
+        undefined,
+        () => this.forwardWhatsappDelivered(instance, key, attempt + 1),
+        'chatwoot_contact_delivered',
+      );
+
+    let message: MessageModel | null;
+    try {
+      message = await this.getMessageByKeyId(instance, key.id, { fromMe: true });
+    } catch {
+      return retry('lookup_failed');
+    }
+    const target = contactReadTarget(message);
+    if (!target) return retry('unbound');
+
+    ChatwootService.contactDeliveries().add(
+      contactReadScope(instance),
+      target.conversationId,
+      [target.messageId],
+      attempt,
+      {
+        service: this,
+        instance,
+      },
+    );
+  }
+
+  private static contactDeliveredCoalescer: ContactDeliveredCoalescer<ContactReadContext> | null = null;
+  // One DELIVERY_ACK per recipient device: only the first one is looked up.
+  private static readonly deliveredSeen = new RecentKeys();
+
+  private static contactDeliveries(): ContactDeliveredCoalescer<ContactReadContext> {
+    ChatwootService.contactDeliveredCoalescer ??= new ContactDeliveredCoalescer<ContactReadContext>(
+      (batch) => batch.context.service.sendCoalescedContactDelivered(batch),
+      undefined,
+      undefined,
+      (error: any) =>
+        new Logger('ChatwootService').warn(
+          JSON.stringify({ event: 'chatwoot_contact_delivered_failed', errorClass: error?.name || 'Error' }),
+        ),
+    );
+    return ChatwootService.contactDeliveredCoalescer;
+  }
+
+  private async sendCoalescedContactDelivered(batch: CoalescedContactDelivered<ContactReadContext>): Promise<void> {
+    const { instance } = batch.context;
+    const token = this.configService.get<Chatwoot>('CHATWOOT').READ_STATE_INGRESS_TOKEN;
+    if (!token) return;
+
+    for (const messageIds of chunkMessageIds(batch.messageIds)) {
+      try {
+        await this.postProviderMessages(
+          instance,
+          token,
+          buildContactDeliveredRequest,
+          batch.conversationId,
+          messageIds,
+        );
+      } catch (error) {
+        const status = error?.response?.status;
+        if (isRetryableContactReadStatus(status)) {
+          this.retryContactRead(
+            instance,
+            'chatwoot_unavailable',
+            batch.attempt,
+            status,
+            async () =>
+              ChatwootService.contactDeliveries().add(
+                contactReadScope(instance),
+                batch.conversationId,
+                messageIds,
+                batch.attempt + 1,
+                batch.context,
+              ),
+            'chatwoot_contact_delivered',
+          );
+          continue;
+        }
+        this.logger.warn(
+          JSON.stringify({ event: 'chatwoot_contact_delivered_rejected', instanceId: instance.instanceId, status }),
+        );
+        continue;
+      }
+      this.logger.info(
+        JSON.stringify({
+          event: 'chatwoot_contact_delivered_forwarded',
+          instanceId: instance.instanceId,
+          attempts: batch.attempt + 1,
+          receipts: batch.receipts,
+          messages: messageIds.length,
+        }),
+      );
+    }
+  }
+
+  private async postProviderMessages(
+    instance: InstanceDto,
+    token: string,
+    build: typeof buildContactDeliveredRequest,
+    conversationId: number,
+    messageIds: number[],
+  ): Promise<any> {
+    const provider = await this.getProvider(instance);
+    const trustedBaseUrl = provider && this.trustedChatwootBaseUrl(provider);
+    if (!trustedBaseUrl) throw Object.assign(new Error('Chatwoot provider unavailable'), { response: { status: 503 } });
+
+    const request = build({
+      baseUrl: trustedBaseUrl,
+      accountId: provider.accountId,
+      conversationId,
+      messageIds,
+      token,
+    });
+    return axios.post(request.url, request.data, { headers: request.headers, timeout: 20_000, maxRedirects: 0 });
+  }
+
+  /**
+   * WhatsApp acknowledged our message: the server ack of the stanza, our
+   * phone's SERVER_ACK, or a DELIVERY_ACK/READ/PLAYED receipt. Cheap and
+   * synchronous: called for every ack of the instance.
+   */
+  public noteWhatsappProviderAck(instance: InstanceDto, whatsappMessageId: unknown): void {
+    ChatwootService.ackWatchdog().ack(contactReadScope(instance), whatsappMessageId);
+  }
+
+  /** A WhatsApp DELIVERY_ACK for one of our messages in a direct chat. */
+  public noteWhatsappDelivered(instance: InstanceDto, key: WAMessageKey): void {
+    if (typeof key?.id !== 'string' || !key.id || key.fromMe !== true) return;
+    if (!this.configService.get<Chatwoot>('CHATWOOT').READ_STATE_INGRESS_TOKEN) return;
+    const seenKey = `${contactReadScope(instance)}:${key.id}`;
+    if (!ChatwootService.deliveredSeen.claim(seenKey)) return;
+    this.forwardWhatsappDelivered(instance, key, 0).catch((error) => {
+      ChatwootService.deliveredSeen.release(seenKey);
+      this.logger.warn(
+        JSON.stringify({
+          event: 'chatwoot_contact_delivered_failed',
+          instanceId: instance.instanceId,
+          errorClass: error?.name || 'Error',
+        }),
+      );
+    });
+  }
+
+  private static providerAckWatchdog: ProviderAckWatchdog<ContactReadContext> | null = null;
+
+  private static ackWatchdog(): ProviderAckWatchdog<ContactReadContext> {
+    if (!ChatwootService.providerAckWatchdog) {
+      const watchdog = new ProviderAckWatchdog<ContactReadContext>(providerAckTimeoutMs());
+      ChatwootService.providerAckWatchdog = watchdog;
+      if (watchdog.enabled) {
+        const timer = setInterval(() => {
+          for (const group of groupAckTimeouts(watchdog.sweep())) {
+            group.context.service.sendAckTimeouts(group.context.instance, group, 0).catch(() => undefined);
+          }
+        }, PROVIDER_ACK_SWEEP_MS);
+        timer.unref?.();
+      }
+    }
+    return ChatwootService.providerAckWatchdog;
+  }
+
+  /** Watch a Chatwoot send until WhatsApp acknowledges it. */
+  private watchProviderAck(instance: InstanceDto, whatsappMessageId: string, target: ContactReadTarget): void {
+    if (!this.configService.get<Chatwoot>('CHATWOOT').READ_STATE_INGRESS_TOKEN) return;
+    ChatwootService.ackWatchdog().watch(contactReadScope(instance), whatsappMessageId, target, {
+      service: this,
+      instance,
+    });
+  }
+
+  private async sendAckTimeouts(
+    instance: InstanceDto,
+    group: { conversationId: number; messageIds: number[]; whatsappMessageIds: string[] },
+    attempt: number,
+  ): Promise<void> {
+    const token = this.configService.get<Chatwoot>('CHATWOOT').READ_STATE_INGRESS_TOKEN;
+    if (!token) return;
+    if (attempt === 0)
+      this.logger.warn(
+        JSON.stringify({
+          event: 'whatsapp_provider_ack_timeout',
+          instanceId: instance.instanceId,
+          providerMessageIds: group.whatsappMessageIds.slice(0, 20),
+          chatwootMessageIds: group.messageIds.slice(0, 20),
+        }),
+      );
+    try {
+      for (const messageIds of chunkMessageIds(group.messageIds)) {
+        await this.postProviderMessages(
+          instance,
+          token,
+          buildProviderAckTimeoutRequest,
+          group.conversationId,
+          messageIds,
+        );
+      }
+    } catch (error) {
+      const status = error?.response?.status;
+      if (isRetryableContactReadStatus(status)) {
+        return this.retryContactRead(
+          instance,
+          'chatwoot_unavailable',
+          attempt,
+          status,
+          () => this.sendAckTimeouts(instance, group, attempt + 1),
+          'chatwoot_provider_ack_timeout',
+        );
+      }
+      this.logger.warn(
+        JSON.stringify({ event: 'chatwoot_provider_ack_timeout_rejected', instanceId: instance.instanceId, status }),
+      );
+    }
   }
 
   private async contactRead(instance: InstanceDto, target: ContactReadTarget, token: string): Promise<void> {
@@ -4332,6 +4572,13 @@ export class ChatwootService {
         if (persisted === 1) break;
       }
       if (persisted !== 1) throw new Error('LocalWhatsappMessageNotAcknowledged');
+    }
+    // Task 28: warn in Chatwoot if WhatsApp never acknowledges this send.
+    for (const callbackPart of callbackParts) {
+      this.watchProviderAck(instance, callbackPart.sourceId, {
+        conversationId: origin.conversationId,
+        messageId: origin.messageId,
+      });
     }
   }
 

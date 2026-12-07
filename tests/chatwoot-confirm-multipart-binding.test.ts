@@ -44,12 +44,14 @@ function originalConsumer() {
     'persistLocalChatwootMessageBinding',
     'validCallbackProviderContext',
     'sleepCancelable',
-  ].map(
-    (name) => klass.members.find((member) => member.name?.getText(file) === name)!.getText(file),
-  );
-  const javascript = ts.transpileModule(`module.exports=class Consumer {${methods.join('\n')}}`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText;
+  ].map((name) => klass.members.find((member) => member.name?.getText(file) === name)!.getText(file));
+  const javascript = ts.transpileModule(
+    // The no-ack watch (task 28) is in-memory and covered by chatwoot-contact-delivered.test.ts.
+    `module.exports=class Consumer {${methods.join('\n')}\nwatchProviderAck() {}}`,
+    {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    },
+  ).outputText;
   const context = {
     // The provider bus is off in these sandboxes (utils/chatwoot-bus.ts).
     busInstanceEnabled: () => false,
