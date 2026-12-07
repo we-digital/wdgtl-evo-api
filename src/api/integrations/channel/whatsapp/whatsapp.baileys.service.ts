@@ -1052,6 +1052,18 @@ export class BaileysStartupService extends ChannelStartupService {
       this.sendDataWebhook(Events.CALL, payload, true, ['websocket']);
     });
 
+    // Task 28: WhatsApp's server ack of our message stanza (Baileys only acts on
+    // error acks). It ends the Chatwoot no-ack watch for that message.
+    this.client.ws.on('CB:ack,class:message', (node) => {
+      const attrs = (node as any)?.attrs;
+      if (!attrs || attrs.error || typeof attrs.id !== 'string') return;
+      if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled)
+        this.chatwootService.noteWhatsappProviderAck(
+          { instanceName: this.instance.name, instanceId: this.instanceId },
+          attrs.id,
+        );
+    });
+
     this.phoneNumber = number;
 
     return this.client;
@@ -1999,6 +2011,18 @@ export class BaileysStartupService extends ChannelStartupService {
               { key: key },
             );
           }
+        }
+
+        // Task 28: any receipt proves WhatsApp took our message (ends the no-ack
+        // watch); DELIVERY_ACK marks it delivered in Chatwoot. Group delivery
+        // acks come per participant as message-receipt.update, not here.
+        if (key.fromMe && this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+          const receipt = status[update.status];
+          const chatwootInstance = { instanceName: this.instance.name, instanceId: this.instanceId };
+          if (receipt === 'SERVER_ACK' || receipt === 'DELIVERY_ACK' || receipt === 'READ' || receipt === 'PLAYED')
+            this.chatwootService.noteWhatsappProviderAck(chatwootInstance, key.id);
+          if (receipt === 'DELIVERY_ACK' && !isJidGroup(key.remoteJid || ''))
+            this.chatwootService.noteWhatsappDelivered(chatwootInstance, key);
         }
 
         if (key.remoteJid !== 'status@broadcast' && key.id !== undefined) {
