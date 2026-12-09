@@ -1,5 +1,6 @@
 import { createDecipheriv, hkdfSync } from 'node:crypto';
 
+import * as baileys from 'baileys';
 import { proto } from 'baileys';
 
 // WhatsApp clients now send many edits as a secretEncryptedMessage (secretEncType
@@ -30,6 +31,20 @@ export type DecryptedWhatsappSecretEdit = {
 export function encryptedWhatsappEdit(message: unknown): Record<string, any> | null {
   const encrypted = (message as any)?.secretEncryptedMessage;
   return encrypted && Number(encrypted.secretEncType) === WHATSAPP_SECRET_EDIT_TYPE ? encrypted : null;
+}
+
+// Baileys >= upstream v7.1.0 (we-digital fork 7.0.0-rc14-wdgtl.6) opens message-secret
+// add-ons itself (Utils/message-addon.ts) and emits edits on messages.update as
+// editedMessage, which applyNativeWhatsappEdit already handles. Then EVO must not open
+// the same envelope a second time.
+export const BAILEYS_OPENS_MESSAGE_ADDONS = typeof (baileys as any).decryptMessageAddon === 'function';
+
+/** An encrypted edit EVO must open itself on the live path (older Baileys only). */
+export function liveEncryptedWhatsappEdit(
+  message: unknown,
+  baileysOpensAddons = BAILEYS_OPENS_MESSAGE_ADDONS,
+): Record<string, any> | null {
+  return baileysOpensAddons ? null : encryptedWhatsappEdit(message);
 }
 
 export function secretEditBytes(value: unknown): Buffer {

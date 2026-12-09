@@ -3,6 +3,7 @@ import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 
+import * as baileys from 'baileys';
 import { proto } from 'baileys';
 import ts from 'typescript';
 
@@ -158,6 +159,13 @@ test('own edit (fromMe) uses this device user as author', () => {
   assert.equal(edit.message.conversation, 'new');
 });
 
+test('the live path opens envelopes only while Baileys does not', () => {
+  const message = { secretEncryptedMessage: { secretEncType: 2 } };
+  assert.ok(secretEdit.liveEncryptedWhatsappEdit(message, false));
+  assert.equal(secretEdit.liveEncryptedWhatsappEdit(message, true), null);
+  assert.equal(secretEdit.BAILEYS_OPENS_MESSAGE_ADDONS, typeof (baileys as any).decryptMessageAddon === 'function');
+});
+
 test('only MESSAGE_EDIT secret envelopes are edits', () => {
   assert.equal(encryptedWhatsappEdit({ secretEncryptedMessage: { secretEncType: 1 } }), null);
   assert.equal(encryptedWhatsappEdit({ conversation: 'x' }), null);
@@ -181,7 +189,7 @@ test('messages.upsert opens encrypted edits before the plaintext protocol branch
   assert.ok(upsert && method);
   const body = upsert.getText(ast);
   const call = body.indexOf('await this.applyEncryptedWhatsappEdit(received)');
-  assert.ok(call > 0 && body.indexOf('encryptedWhatsappEdit(received?.message)') < call);
+  assert.ok(call > 0 && body.indexOf('liveEncryptedWhatsappEdit(received?.message)') < call);
   assert.ok(call < body.indexOf('const protocol ='));
 });
 
@@ -359,4 +367,22 @@ test('a wrapped document caption edit projects onto the flat stored document', (
   );
   assert.deepEqual(edit.message, { documentMessage: { caption: 'new caption' } });
   assert.equal(normalized.projectNativeWhatsappEdit(original, edit).documentMessage.caption, 'new caption');
+});
+
+test('an own edit on messages.update matches a Chatwoot-sent original without participant', () => {
+  const edit = normalized.normalizedWhatsappEdit(
+    { id: ORIGINAL_ID, remoteJid: GROUP, fromMe: true, participant: '6280000000001@lid' },
+    { conversation: 'new' },
+    1796717946,
+  );
+  assert.deepEqual(edit.key, { id: ORIGINAL_ID, remoteJid: GROUP, fromMe: true });
+  assert.doesNotThrow(() =>
+    normalized.qualifyNativeWhatsappEditKey({ id: ORIGINAL_ID, remoteJid: GROUP, fromMe: true }, edit.key),
+  );
+  const peer = normalized.normalizedWhatsappEdit(
+    { id: ORIGINAL_ID, remoteJid: GROUP, fromMe: false, participant: LID },
+    { conversation: 'new' },
+    1796717946,
+  );
+  assert.equal(peer.key.participant, LID);
 });

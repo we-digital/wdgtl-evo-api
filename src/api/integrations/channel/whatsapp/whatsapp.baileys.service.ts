@@ -220,7 +220,7 @@ import {
   whatsappEditAllowed,
 } from './whatsapp-edit-restrictions';
 import { EventStepQueue, eventStepStallMs } from './whatsapp-event-queue';
-import { decryptWhatsappSecretEdit, encryptedWhatsappEdit } from './whatsapp-secret-edit';
+import { decryptWhatsappSecretEdit, encryptedWhatsappEdit, liveEncryptedWhatsappEdit } from './whatsapp-secret-edit';
 
 export interface ExtendedIMessageKey extends proto.IMessageKey {
   remoteJidAlt?: string;
@@ -1521,7 +1521,8 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          if (encryptedWhatsappEdit(received?.message)) {
+          if (liveEncryptedWhatsappEdit(received?.message)) {
+            // Older Baileys only (newer ones emit the opened edit on messages.update).
             // The envelope is still stored below as before (history recovery reads it).
             try {
               await this.applyEncryptedWhatsappEdit(received);

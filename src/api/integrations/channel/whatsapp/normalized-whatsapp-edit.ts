@@ -58,7 +58,10 @@ export function normalizedWhatsappEdit(key: unknown, message: unknown, timestamp
     throw new Error('Native normalized edit content is unavailable');
   if ((body.conversation !== undefined || body.extendedTextMessage !== undefined) && !values[0].length)
     throw new Error('Native normalized edit text is unavailable');
-  return { key: target, message: body, timestamp: Number(timestamp) };
+  // Our own edit: the participant is this account, and originals sent from Chatwoot carry none.
+  const editKey = { ...target };
+  if (editKey.fromMe) delete editKey.participant;
+  return { key: editKey, message: body, timestamp: Number(timestamp) };
 }
 
 // Only aliases explicitly persisted on this native original can identify an edit.
