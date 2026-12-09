@@ -52,27 +52,57 @@ const buildParts = (attachments: any[], albums = true, formattedText: string | n
     albums,
   });
 
-test('permit send [pdf, photo, photo]: PDF first with the caption, then the photos as one album', () => {
+test('[pdf, photo, photo]: the album first with the caption on its first photo, then the PDF (task 48)', () => {
   const parts = buildParts([image(12), pdf(10), image(11)]);
-  const parent = parts[1].plannedWhatsappMessageId;
+  const parent = parts[0].plannedWhatsappMessageId;
 
   assert.equal(parts.length, 4);
   assert.ok(parts.every((part) => part.partCount === 4 && part.messageSetHash === parts[0].messageSetHash));
   assert.deepEqual(
     parts.map((part) => part.payload.attachmentId),
-    [10, undefined, 11, 12],
+    [undefined, 11, 12, 10],
   );
-  assert.deepEqual(parts[1].payload.album, { expectedImageCount: 2, expectedVideoCount: 0 });
-  assert.equal(parts[1].payload.quotedChatwootMessageId, undefined);
+  assert.deepEqual(parts[0].payload.album, { expectedImageCount: 2, expectedVideoCount: 0 });
+  assert.equal(parts[0].payload.quotedChatwootMessageId, undefined);
   assert.deepEqual(
     parts.map((part) => part.payload.text),
-    ['caption', null, null, null],
+    [null, 'caption', null, null],
   );
   assert.deepEqual(
     parts.map((part) => part.payload.albumParentWhatsappMessageId),
-    [undefined, undefined, parent, parent],
+    [undefined, parent, parent, undefined],
   );
-  assert.ok([parts[0], parts[2], parts[3]].every((part) => part.payload.quotedChatwootMessageId === 99));
+  assert.ok([parts[1], parts[2], parts[3]].every((part) => part.payload.quotedChatwootMessageId === 99));
+});
+
+test('text + two photos (a canned response with pictures): one album, the text is its caption, no text part', () => {
+  const parts = buildParts([image(21), image(20)]);
+  const parent = parts[0].plannedWhatsappMessageId;
+
+  assert.deepEqual(
+    parts.map((part) => [part.payload.album ? 'album' : part.payload.attachmentId, part.payload.text]),
+    [
+      ['album', null],
+      [20, 'caption'],
+      [21, null],
+    ],
+  );
+  assert.deepEqual(
+    parts.map((part) => part.payload.albumParentWhatsappMessageId),
+    [undefined, parent, parent],
+  );
+  // Every Chatwoot attachment keeps its own part and planned WhatsApp id for receipts and edits.
+  assert.equal(new Set(parts.map((part) => part.plannedWhatsappMessageId)).size, 3);
+});
+
+test('photos and a video join one album', () => {
+  const video = { id: 32, file_type: 'video', data_url: 'https://example.invalid/clip-32.mp4' };
+  const parts = buildParts([image(30), video, pdf(31)]);
+  assert.deepEqual(parts[0].payload.album, { expectedImageCount: 1, expectedVideoCount: 1 });
+  assert.deepEqual(
+    parts.map((part) => (part.payload.album ? 'album' : part.payload.attachmentId)),
+    ['album', 30, 32, 31],
+  );
 });
 
 test('3 images + 1 pdf in upload order: album where the first photo stands, caption on that photo', () => {
@@ -95,15 +125,15 @@ test('3 images + 1 pdf in upload order: album where the first photo stands, capt
   assert.equal(new Set(parts.map((part) => part.plannedWhatsappMessageId)).size, 5);
 });
 
-test('mixed [pdf, photo, pdf, photo] keeps upload order around the album', () => {
+test('mixed [pdf, photo, pdf, photo]: album first, then the documents in upload order', () => {
   const parts = buildParts([pdf(1), image(2), pdf(3), image(4)]);
   assert.deepEqual(
     parts.map((part) => (part.payload.album ? 'album' : part.payload.attachmentId)),
-    [1, 'album', 2, 4, 3],
+    ['album', 2, 4, 1, 3],
   );
   assert.deepEqual(
     parts.map((part) => part.payload.text),
-    ['caption', null, null, null, null],
+    [null, 'caption', null, null, null],
   );
 });
 
@@ -135,11 +165,11 @@ test('album identity is stable across attachment order and replay', () => {
   assert.deepEqual(first, replay);
   assert.deepEqual(
     first.map((part) => part.payload.attachmentId),
-    [9, undefined, 10, 11],
+    [undefined, 10, 11, 9],
   );
   const changed = buildParts([image(10), pdf(9), image(12)]);
   assert.notEqual(changed[0].messageSetHash, first[0].messageSetHash);
-  assert.notEqual(changed[1].plannedWhatsappMessageId, first[1].plannedWhatsappMessageId);
+  assert.notEqual(changed[0].plannedWhatsappMessageId, first[0].plannedWhatsappMessageId);
 });
 
 test('channels without albums keep one part per attachment', () => {
@@ -204,7 +234,7 @@ test('the album container is never reported to Chatwoot as a delivery part', asy
     ],
   );
   assert.equal(status.expectedCallbackParts, 3);
-  // A document leader (permit order) still expects every media part, not the container.
+  // [pdf, photo, photo] now leads with the album container (task 48): still every media part, never the container.
   const permit = buildParts([pdf(10), image(11), image(12)]).map((part) =>
     stored(part, 'callback_pending', `WAID:${part.partIndex}`),
   );
@@ -214,8 +244,15 @@ test('the album container is never reported to Chatwoot as a delivery part', asy
   assert.equal(permitStatus.leader, true);
   assert.equal(permitStatus.expectedCallbackParts, 3);
   assert.deepEqual(
-    permitStatus.callbackParts.map((part) => part.sourceId),
-    ['WAID:0', 'WAID:2', 'WAID:3'],
+    permitStatus.callbackParts.map((part) => [
+      part.sourceId,
+      permit.find((row) => row.operationKey === part.partKey)?.payload.attachmentId,
+    ]),
+    [
+      ['WAID:1', 11],
+      ['WAID:2', 12],
+      ['WAID:3', 10],
+    ],
   );
 });
 
@@ -427,9 +464,9 @@ const durableSend = async (parts: any[], options: { headerFails?: boolean } = {}
   return { containers, media, errors };
 };
 
-test('durable permit send: PDF with caption, album header, photos joined to it', async () => {
+test('durable send [pdf, photo, photo]: album header, photos joined with the caption, then the PDF', async () => {
   const parts = buildParts([pdf(10), image(11), image(12)]);
-  const parent = parts[1].plannedWhatsappMessageId;
+  const parent = parts[0].plannedWhatsappMessageId;
   const { containers, media, errors } = await durableSend(parts);
 
   assert.deepEqual(errors, []);
@@ -440,9 +477,9 @@ test('durable permit send: PDF with caption, album header, photos joined to it',
   assert.deepEqual(
     media.map((data) => [data.mediatype, data.albumParentKey?.id, data.caption]),
     [
-      ['document', undefined, 'caption'],
+      ['image', parent, 'caption'],
       ['image', parent, undefined],
-      ['image', parent, undefined],
+      ['document', undefined, undefined],
     ],
   );
 });

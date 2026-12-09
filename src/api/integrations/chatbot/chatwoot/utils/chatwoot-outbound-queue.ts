@@ -434,8 +434,9 @@ export function buildChatwootOutboundParts(params: {
   const sharedContact = !nativeForward && attachments.length === 0 ? rawSharedContact : null;
 
   // Two or more photos/videos of one Chatwoot message go out as one WhatsApp
-  // album. Upload order (attachment id) is kept: the album container and all
-  // its media stand where its first photo/video stands; documents can't join.
+  // album, first, with the text as the caption of its first item (owner,
+  // task 48). Documents can't join: they follow the album as separate
+  // messages. Upload order (attachment id) is kept within each group.
   const albumMedia = nativeForward || !params.albums ? [] : attachments.filter((attachment) => attachment.albumKind);
   const album =
     albumMedia.length >= MIN_CHATWOOT_OUTBOUND_ALBUM_ITEMS &&
@@ -449,11 +450,8 @@ export function buildChatwootOutboundParts(params: {
           },
         }
       : null;
-  const firstAlbumIndex = album ? attachments.findIndex((attachment) => attachment.albumKind) : -1;
   const orderedAttachments = album
-    ? attachments.flatMap((attachment, index) =>
-        index === firstAlbumIndex ? albumMedia : attachment.albumKind ? [] : [attachment],
-      )
+    ? [...albumMedia, ...attachments.filter((attachment) => !attachment.albumKind)]
     : attachments;
   type PartSpec = {
     identity: string;
@@ -520,8 +518,8 @@ export function buildChatwootOutboundParts(params: {
       payload: {
         chatId,
         // One Chatwoot message with N attachments becomes N WhatsApp messages;
-        // the text rides as the caption of the first attachment in upload order
-        // only (a document, or the first album photo), like a native album.
+        // the text rides as the caption of the first sent attachment only: the
+        // first album photo when there is an album, else the first in upload order.
         text:
           nativeForward ||
           part.album ||
