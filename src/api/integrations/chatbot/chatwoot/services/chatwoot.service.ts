@@ -260,6 +260,7 @@ import {
 import {
   chatwootProviderEditRequest,
   ChatwootProviderEditTarget,
+  chatwootProviderReactionRequest,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-provider-edit-request';
 import { resolveWhatsappReactionKey } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-reaction-key';
 import {
@@ -6396,15 +6397,15 @@ export class ChatwootService {
     const emoji = reactionMessage.text || '';
 
     try {
-      await this.privilegedChatwootRequest(provider, {
-        method: 'POST',
-        path: `/api/v1/accounts/${provider.accountId}/conversations/${target.chatwootConversationId}/messages/${target.chatwootMessageId}/react`,
-        data: {
+      await this.privilegedChatwootRequest(
+        provider,
+        chatwootProviderReactionRequest(
+          provider.accountId,
+          { conversationId: target.chatwootConversationId, messageId: target.chatwootMessageId },
           emoji,
-          ...actor,
-          skip_native: true,
-        },
-      });
+          actor,
+        ),
+      );
       return true;
     } catch (error) {
       this.logger.warn(

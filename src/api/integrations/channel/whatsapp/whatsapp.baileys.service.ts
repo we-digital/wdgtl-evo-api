@@ -220,7 +220,16 @@ import {
   whatsappEditAllowed,
 } from './whatsapp-edit-restrictions';
 import { EventStepQueue, eventStepStallMs } from './whatsapp-event-queue';
-import { decryptWhatsappSecretEdit, encryptedWhatsappEdit } from './whatsapp-secret-edit';
+import {
+  BAILEYS_OPENS_MESSAGE_ADDONS,
+  decryptWhatsappSecretEdit,
+  decryptWhatsappSecretReaction,
+  encryptedWhatsappEdit,
+  encryptedWhatsappReaction,
+  liveEncryptedWhatsappEdit,
+  liveEncryptedWhatsappReaction,
+  plainWhatsappReaction,
+} from './whatsapp-secret-edit';
 
 export interface ExtendedIMessageKey extends proto.IMessageKey {
   remoteJidAlt?: string;
@@ -296,6 +305,8 @@ export const GROUP_SENDER_KEY_RESET_INTERVAL_MS = 10 * 60_000;
 
 export class BaileysStartupService extends ChannelStartupService {
   private readonly nativeEditQueue = new NativeWhatsappEditQueue();
+  // encReactionMessage envelopes Baileys will open and emit on messages.reaction (newer Baileys).
+  private readonly encryptedReactionEnvelopes = new Map<string, { pushName?: string; messageTimestamp: number }>();
   private messageProcessor = new BaileysMessageProcessor();
   private readonly recentOutboundMessages = new RecentOutboundMessages();
   private readonly groupSenderKeyRepairs = new WeakMap<
@@ -765,6 +776,96 @@ export class BaileysStartupService extends ChannelStartupService {
       await this.sendDataWebhook(Events.MESSAGES_EDITED, { key: sourceKey, editedMessage: edit.message });
       if (destinationAcknowledged) await this.baileysCache.set(cacheKey, version, this.UPDATE_CACHE_TTL_SECONDS);
     });
+  }
+
+  private async findAddonOriginal(targetId: string, remoteJid: string, fromMe?: boolean) {
+    const originals = await this.prismaRepository.message.findMany({
+      where: {
+        instanceId: this.instanceId,
+        AND: [
+          { key: { path: ['id'], equals: targetId } },
+          ...(fromMe === undefined ? [] : [{ key: { path: ['fromMe'], equals: fromMe } }]),
+          {
+            OR: [
+              { key: { path: ['remoteJid'], equals: remoteJid } },
+              { key: { path: ['remoteJidAlt'], equals: remoteJid } },
+            ],
+          },
+        ],
+      },
+      take: 2,
+    });
+    if (originals.length !== 1) throw new Error('Encrypted add-on original is missing or ambiguous');
+    return originals[0];
+  }
+
+  private ownWhatsappJids(): string[] {
+    const user = this.client?.user as { id?: string; lid?: string } | undefined;
+    return [user?.id, user?.lid, this.instance.wuid].filter((jid): jid is string => typeof jid === 'string');
+  }
+
+  // Older Baileys: open an encReactionMessage into the plain reactionMessage it stands for,
+  // so the envelope then takes the plain reaction path (store + Chatwoot reaction).
+  private async openEncryptedWhatsappReaction(received: WAMessage): Promise<Record<string, any>> {
+    const encrypted = encryptedWhatsappReaction(received.message);
+    const key = received.key as Record<string, any>;
+    const targetId = encrypted?.targetMessageKey?.id;
+    if (!targetId || typeof key?.remoteJid !== 'string') throw new Error('Encrypted reaction identity is unavailable');
+    const original = await this.findAddonOriginal(targetId, key.remoteJid);
+    return decryptWhatsappSecretReaction({
+      envelopeKey: key,
+      encrypted,
+      original: { key: original.key as any, message: original.message as any },
+      ownJids: this.ownWhatsappJids(),
+    });
+  }
+
+  // Newer Baileys: it opened an encReactionMessage and emitted it on messages.reaction. Only
+  // envelopes remembered by messages.upsert are taken; plain reactions already went that way.
+  private async forwardOpenedWhatsappReactions(items: { key: WAMessageKey; reaction: any }[]): Promise<void> {
+    for (const { key: target, reaction } of items || []) {
+      const envelopeKey = reaction?.key as Record<string, any>;
+      const envelope = envelopeKey?.id ? this.encryptedReactionEnvelopes.get(envelopeKey.id) : undefined;
+      if (!envelope || !target?.id) continue;
+      this.encryptedReactionEnvelopes.delete(envelopeKey.id);
+      try {
+        const original = await this.findAddonOriginal(target.id, envelopeKey.remoteJid);
+        const reactionMessage = plainWhatsappReaction(envelopeKey, original.key as any, reaction);
+        const messageRaw = this.prepareMessage({
+          key: envelopeKey,
+          message: { reactionMessage },
+          messageTimestamp: envelope.messageTimestamp,
+          pushName: envelope.pushName,
+        } as any);
+        if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+          const admitted = await this.chatwootService.admitWhatsappEvent(
+            Events.MESSAGES_UPSERT,
+            { instanceName: this.instance.name, instanceId: this.instanceId },
+            messageRaw,
+          );
+          await admitted?.delivery;
+        }
+        // After the envelope's own insert (same chat lane): store it as the reaction it is.
+        await whatsappIngestRunner.run(`${this.instanceId}|${envelopeKey.remoteJid}`, async () => {
+          await this.prismaRepository.message.updateMany({
+            where: {
+              instanceId: this.instanceId,
+              messageType: 'encReactionMessage',
+              key: { path: ['id'], equals: envelopeKey.id },
+            },
+            data: { message: messageRaw.message, messageType: 'reactionMessage' },
+          });
+        });
+      } catch (error) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'whatsapp_encrypted_reaction_unforwarded',
+            instanceId: this.instanceId,
+            reason: String((error as Error)?.message || error).slice(0, 120),
+          }),
+        );
+      }
+    }
   }
 
   // A secretEncryptedMessage edit (secretEncType MESSAGE_EDIT) carries the edit encrypted
@@ -1521,7 +1622,8 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          if (encryptedWhatsappEdit(received?.message)) {
+          if (liveEncryptedWhatsappEdit(received?.message)) {
+            // Older Baileys only (newer ones emit the opened edit on messages.update).
             // The envelope is still stored below as before (history recovery reads it).
             try {
               await this.applyEncryptedWhatsappEdit(received);
@@ -1534,6 +1636,31 @@ export class BaileysStartupService extends ChannelStartupService {
                 }),
               );
             }
+          }
+
+          if (liveEncryptedWhatsappReaction(received?.message)) {
+            try {
+              received.message = { reactionMessage: await this.openEncryptedWhatsappReaction(received) } as any;
+            } catch (error) {
+              this.logger.warn(
+                JSON.stringify({
+                  event: 'whatsapp_encrypted_reaction_unopened',
+                  instanceId: this.instanceId,
+                  reason: String((error as Error)?.message || error).slice(0, 120),
+                }),
+              );
+            }
+          } else if (
+            BAILEYS_OPENS_MESSAGE_ADDONS &&
+            received?.key?.id &&
+            encryptedWhatsappReaction(received?.message)
+          ) {
+            if (this.encryptedReactionEnvelopes.size >= 1000)
+              this.encryptedReactionEnvelopes.delete(this.encryptedReactionEnvelopes.keys().next().value);
+            this.encryptedReactionEnvelopes.set(received.key.id, {
+              pushName: received.pushName ?? undefined,
+              messageTimestamp: Number(received.messageTimestamp),
+            });
           }
 
           const protocol =
@@ -2506,6 +2633,11 @@ export class BaileysStartupService extends ChannelStartupService {
           await step('messages.update', () =>
             this.messageHandle['messages.update'](events['messages.update'], settings),
           );
+        }
+
+        // After messages.upsert, which remembers the encrypted reaction envelopes.
+        if (events['messages.reaction']) {
+          await step('messages.reaction', () => this.forwardOpenedWhatsappReactions(events['messages.reaction']));
         }
 
         if (events['message-receipt.update']) {

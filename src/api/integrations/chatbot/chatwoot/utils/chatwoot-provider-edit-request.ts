@@ -34,3 +34,18 @@ export function whatsappEditedContent(editedMessage: Record<string, any> | null 
     editedMessage?.documentMessage?.caption;
   return typeof content === 'string' ? content : undefined;
 }
+
+// The bridge request that applies a WhatsApp reaction to a Chatwoot message
+// (Messages::ReactionService with skip_native: the reaction is not sent back to WhatsApp).
+export function chatwootProviderReactionRequest(
+  accountId: string | number,
+  target: { conversationId: number; messageId: number },
+  emoji: string,
+  actor: Record<string, unknown>,
+) {
+  return {
+    method: 'POST' as const,
+    path: `/api/v1/accounts/${accountId}/conversations/${target.conversationId}/messages/${target.messageId}/react`,
+    data: { emoji, ...actor, skip_native: true },
+  };
+}
