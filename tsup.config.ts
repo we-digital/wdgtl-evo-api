@@ -8,6 +8,7 @@ export default defineConfig({
   entry: {
     main: 'src/main.ts',
     'chatwoot-inbound-recovery': 'src/scripts/chatwoot-inbound-recovery.ts',
+    'whatsapp-encrypted-edit-replay': 'src/scripts/whatsapp-encrypted-edit-replay.ts',
   },
   outDir: 'dist',
   splitting: false,
