@@ -386,3 +386,23 @@ test('an own edit on messages.update matches a Chatwoot-sent original without pa
   );
   assert.equal(peer.key.participant, LID);
 });
+
+test('replay apply pauses between messages when paced', async () => {
+  const { reader, target } = replayFixture();
+  const plan = await replay.planEncryptedEditReplay(reader, { since: new Date(0) });
+  plan.items.push({ ...plan.items[0] }, { ...plan.items[0] });
+  const pauses: number[] = [];
+  const writer: replay.ReplayWriter = {
+    current: async () => [structuredClone(target)],
+    editChatwoot: async () => undefined,
+    persist: async () => true,
+  };
+  const result = await replay.applyEncryptedEditReplay(plan, writer, {
+    paceMs: 250,
+    sleep: async (ms) => {
+      pauses.push(ms);
+    },
+  });
+  assert.equal(result.applied, 3);
+  assert.deepEqual(pauses, [250, 250]);
+});

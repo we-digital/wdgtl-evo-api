@@ -209,9 +209,16 @@ export interface ReplayWriter {
   persist(item: ReplayItem, source: ReplayRow, originalTimestamp: number): Promise<boolean>;
 }
 
-export async function applyEncryptedEditReplay(plan: ReplayPlan, writer: ReplayWriter) {
+export async function applyEncryptedEditReplay(
+  plan: ReplayPlan,
+  writer: ReplayWriter,
+  options: { paceMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+) {
   const result = { applied: 0, changedSincePlan: 0, chatwootFailed: 0, evoPersistFailed: 0 };
-  for (const item of plan.items) {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (const [index, item] of plan.items.entries()) {
+    // Spread the Chatwoot message updates (live UI broadcasts) instead of bursting them.
+    if (index > 0 && options.paceMs) await sleep(options.paceMs);
     const fresh = await writer.current(item.original.id, item.instanceId);
     if (
       fresh.length !== 1 ||

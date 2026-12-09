@@ -5,7 +5,7 @@
 //   node dist/whatsapp-encrypted-edit-replay.js [--since=2026-11-14T00:00:00Z] [--until=ISO]
 //     [--instances=a,b] [--scope=group|dm|all] [--chatwoot-message-ids=6353884,...]
 //     [--show-text]  (only with --chatwoot-message-ids: first 40 chars of each sample)
-//     [--apply --confirm=<planHash>]
+//     [--apply --confirm=<planHash> [--pace-ms=250]]  (pause between messages, default 250)
 // Chatwoot gets the same provider edit request as the live fallback (new text + "edited" mark).
 import { PrismaClient } from '@prisma/client';
 import axios from 'axios';
@@ -61,6 +61,8 @@ async function main() {
     const trustedBase = process.env.CHATWOOT_TRUSTED_BASE_URL || '';
     const bridgeToken = process.env.CHATWOOT_NATIVE_BRIDGE_TOKEN || '';
     if (!bridgeToken) usage('CHATWOOT_NATIVE_BRIDGE_TOKEN is not set');
+    const paceMs = Number(option('pace-ms') ?? 250);
+    if (!Number.isSafeInteger(paceMs) || paceMs < 0) usage('invalid --pace-ms');
     const result = await applyEncryptedEditReplay(
       plan,
       prismaReplayWriter(prisma as any, {
@@ -77,6 +79,7 @@ async function main() {
           });
         },
       }),
+      { paceMs },
     );
     console.log(JSON.stringify({ mode: 'apply', filter, planHash: plan.planHash, ...result }, null, 2));
   } finally {
