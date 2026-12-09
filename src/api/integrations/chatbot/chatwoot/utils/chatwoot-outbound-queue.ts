@@ -504,7 +504,13 @@ export function buildChatwootOutboundParts(params: {
 
   const operationKeyFor = (identity: string) => hash(`${instanceId}:${messageId}:${messageSetHash}:${hash(identity)}`);
   const albumParentWhatsappMessageId = album ? plannedWhatsappMessageIdFor(operationKeyFor(album.identity)) : undefined;
-  const firstAttachmentIndex = partSpecs.findIndex((part) => part.attachmentUrl);
+  // The text rides as the caption of one attachment (owner, task 48: "text on the PDF"): the first
+  // file outside the album when there is one (a PDF or other document), so an album beside files has
+  // no caption; otherwise the first attachment, which for photos/videos only is the album's first item.
+  const textPartIndex = (() => {
+    const firstFile = partSpecs.findIndex((part) => part.attachmentUrl && !part.inAlbum);
+    return firstFile >= 0 ? firstFile : partSpecs.findIndex((part) => part.attachmentUrl);
+  })();
 
   return partSpecs.map((part, partIndex) => {
     const partIdentity = hash(part.identity);
@@ -520,12 +526,9 @@ export function buildChatwootOutboundParts(params: {
       payload: {
         chatId,
         // One Chatwoot message with N attachments becomes N WhatsApp messages;
-        // the text rides as the caption of the first attachment in upload order
-        // only (a document, or the first album photo), like a native album.
+        // the text rides as the caption of one of them only (textPartIndex).
         text:
-          nativeForward ||
-          part.album ||
-          (part.attachmentUrl && (partIndex !== firstAttachmentIndex || !params.formattedText))
+          nativeForward || part.album || (part.attachmentUrl && (partIndex !== textPartIndex || !params.formattedText))
             ? null
             : params.formattedText,
         attachmentId: part.attachmentId,
