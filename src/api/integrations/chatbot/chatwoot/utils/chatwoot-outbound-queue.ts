@@ -434,9 +434,8 @@ export function buildChatwootOutboundParts(params: {
   const sharedContact = !nativeForward && attachments.length === 0 ? rawSharedContact : null;
 
   // Two or more photos/videos of one Chatwoot message go out as one WhatsApp
-  // album, first, with the text as the caption of its first item (owner,
-  // task 48). Documents can't join: they follow the album as separate
-  // messages. Upload order (attachment id) is kept within each group.
+  // album. Upload order (attachment id) is kept: the album container and all
+  // its media stand where its first photo/video stands; documents can't join.
   const albumMedia = nativeForward || !params.albums ? [] : attachments.filter((attachment) => attachment.albumKind);
   const album =
     albumMedia.length >= MIN_CHATWOOT_OUTBOUND_ALBUM_ITEMS &&
@@ -450,8 +449,11 @@ export function buildChatwootOutboundParts(params: {
           },
         }
       : null;
+  const firstAlbumIndex = album ? attachments.findIndex((attachment) => attachment.albumKind) : -1;
   const orderedAttachments = album
-    ? [...albumMedia, ...attachments.filter((attachment) => !attachment.albumKind)]
+    ? attachments.flatMap((attachment, index) =>
+        index === firstAlbumIndex ? albumMedia : attachment.albumKind ? [] : [attachment],
+      )
     : attachments;
   type PartSpec = {
     identity: string;
@@ -502,7 +504,13 @@ export function buildChatwootOutboundParts(params: {
 
   const operationKeyFor = (identity: string) => hash(`${instanceId}:${messageId}:${messageSetHash}:${hash(identity)}`);
   const albumParentWhatsappMessageId = album ? plannedWhatsappMessageIdFor(operationKeyFor(album.identity)) : undefined;
-  const firstAttachmentIndex = partSpecs.findIndex((part) => part.attachmentUrl);
+  // The text rides as the caption of one attachment (owner, task 48: "text on the PDF"): the first
+  // file outside the album when there is one (a PDF or other document), so an album beside files has
+  // no caption; otherwise the first attachment, which for photos/videos only is the album's first item.
+  const textPartIndex = (() => {
+    const firstFile = partSpecs.findIndex((part) => part.attachmentUrl && !part.inAlbum);
+    return firstFile >= 0 ? firstFile : partSpecs.findIndex((part) => part.attachmentUrl);
+  })();
 
   return partSpecs.map((part, partIndex) => {
     const partIdentity = hash(part.identity);
@@ -518,12 +526,9 @@ export function buildChatwootOutboundParts(params: {
       payload: {
         chatId,
         // One Chatwoot message with N attachments becomes N WhatsApp messages;
-        // the text rides as the caption of the first sent attachment only: the
-        // first album photo when there is an album, else the first in upload order.
+        // the text rides as the caption of one of them only (textPartIndex).
         text:
-          nativeForward ||
-          part.album ||
-          (part.attachmentUrl && (partIndex !== firstAttachmentIndex || !params.formattedText))
+          nativeForward || part.album || (part.attachmentUrl && (partIndex !== textPartIndex || !params.formattedText))
             ? null
             : params.formattedText,
         attachmentId: part.attachmentId,

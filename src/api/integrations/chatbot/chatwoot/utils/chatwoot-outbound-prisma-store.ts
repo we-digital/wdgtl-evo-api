@@ -912,7 +912,11 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
     const ready = !waiting && successes.length + failures.length === operations.length;
     // An album container is transport only: it is never reported to Chatwoot,
     // and a sent container alone (all media failed) is still a failure.
-    const delivered = successes.filter((candidate) => !isChatwootOutboundAlbumContainer(candidate));
+    // The part that carries the text leads (Chatwoot maps the message to callback part 0, and edits and
+    // receipts follow it); with an album beside files that is the file, not the first album photo.
+    const delivered = successes
+      .filter((candidate) => !isChatwootOutboundAlbumContainer(candidate))
+      .sort((left, right) => Number(Boolean(right.payload?.text)) - Number(Boolean(left.payload?.text)));
     const outcome = !ready
       ? 'waiting'
       : successes.length === operations.length

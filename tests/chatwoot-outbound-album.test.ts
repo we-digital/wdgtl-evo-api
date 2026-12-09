@@ -52,27 +52,46 @@ const buildParts = (attachments: any[], albums = true, formattedText: string | n
     albums,
   });
 
-test('[pdf, photo, photo]: the album first with the caption on its first photo, then the PDF (task 48)', () => {
+test('[pdf, photo, photo]: the PDF with the text, then the album with no caption (owner: text on the PDF)', () => {
   const parts = buildParts([image(12), pdf(10), image(11)]);
-  const parent = parts[0].plannedWhatsappMessageId;
+  const parent = parts[1].plannedWhatsappMessageId;
 
   assert.equal(parts.length, 4);
   assert.ok(parts.every((part) => part.partCount === 4 && part.messageSetHash === parts[0].messageSetHash));
   assert.deepEqual(
     parts.map((part) => part.payload.attachmentId),
-    [undefined, 11, 12, 10],
+    [10, undefined, 11, 12],
   );
-  assert.deepEqual(parts[0].payload.album, { expectedImageCount: 2, expectedVideoCount: 0 });
-  assert.equal(parts[0].payload.quotedChatwootMessageId, undefined);
+  assert.deepEqual(parts[1].payload.album, { expectedImageCount: 2, expectedVideoCount: 0 });
+  assert.equal(parts[1].payload.quotedChatwootMessageId, undefined);
   assert.deepEqual(
     parts.map((part) => part.payload.text),
-    [null, 'caption', null, null],
+    ['caption', null, null, null],
+  );
+  assert.deepEqual(
+    parts.map((part) => part.payload.albumParentWhatsappMessageId),
+    [undefined, undefined, parent, parent],
+  );
+  assert.ok([parts[0], parts[2], parts[3]].every((part) => part.payload.quotedChatwootMessageId === 99));
+});
+
+test('[photo, photo, pdf]: the album with no caption where the photos stand, then the PDF with the text', () => {
+  const parts = buildParts([image(40), image(41), pdf(42)]);
+  const parent = parts[0].plannedWhatsappMessageId;
+
+  assert.deepEqual(
+    parts.map((part) => [part.payload.album ? 'album' : part.payload.attachmentId, part.payload.text]),
+    [
+      ['album', null],
+      [40, null],
+      [41, null],
+      [42, 'caption'],
+    ],
   );
   assert.deepEqual(
     parts.map((part) => part.payload.albumParentWhatsappMessageId),
     [undefined, parent, parent, undefined],
   );
-  assert.ok([parts[1], parts[2], parts[3]].every((part) => part.payload.quotedChatwootMessageId === 99));
 });
 
 test('text + two photos (a canned response with pictures): one album, the text is its caption, no text part', () => {
@@ -100,12 +119,17 @@ test('photos and a video join one album', () => {
   const parts = buildParts([image(30), video, pdf(31)]);
   assert.deepEqual(parts[0].payload.album, { expectedImageCount: 1, expectedVideoCount: 1 });
   assert.deepEqual(
-    parts.map((part) => (part.payload.album ? 'album' : part.payload.attachmentId)),
-    ['album', 30, 32, 31],
+    parts.map((part) => [part.payload.album ? 'album' : part.payload.attachmentId, part.payload.text]),
+    [
+      ['album', null],
+      [30, null],
+      [32, null],
+      [31, 'caption'],
+    ],
   );
 });
 
-test('3 images + 1 pdf in upload order: album where the first photo stands, caption on that photo', () => {
+test('3 images + 1 pdf in upload order: album where the first photo stands, the text on the PDF', () => {
   const parts = buildParts([image(10), pdf(11), image(12), image(13)]);
   const parent = parts[0].plannedWhatsappMessageId;
 
@@ -116,7 +140,7 @@ test('3 images + 1 pdf in upload order: album where the first photo stands, capt
   assert.deepEqual(parts[0].payload.album, { expectedImageCount: 3, expectedVideoCount: 0 });
   assert.deepEqual(
     parts.map((part) => part.payload.text),
-    [null, 'caption', null, null, null],
+    [null, null, null, null, 'caption'],
   );
   assert.deepEqual(
     parts.map((part) => part.payload.albumParentWhatsappMessageId),
@@ -125,15 +149,15 @@ test('3 images + 1 pdf in upload order: album where the first photo stands, capt
   assert.equal(new Set(parts.map((part) => part.plannedWhatsappMessageId)).size, 5);
 });
 
-test('mixed [pdf, photo, pdf, photo]: album first, then the documents in upload order', () => {
+test('mixed [pdf, photo, pdf, photo] keeps upload order around the album, the text on the first PDF', () => {
   const parts = buildParts([pdf(1), image(2), pdf(3), image(4)]);
   assert.deepEqual(
     parts.map((part) => (part.payload.album ? 'album' : part.payload.attachmentId)),
-    ['album', 2, 4, 1, 3],
+    [1, 'album', 2, 4, 3],
   );
   assert.deepEqual(
     parts.map((part) => part.payload.text),
-    [null, 'caption', null, null, null],
+    ['caption', null, null, null, null],
   );
 });
 
@@ -165,11 +189,11 @@ test('album identity is stable across attachment order and replay', () => {
   assert.deepEqual(first, replay);
   assert.deepEqual(
     first.map((part) => part.payload.attachmentId),
-    [undefined, 10, 11, 9],
+    [9, undefined, 10, 11],
   );
   const changed = buildParts([image(10), pdf(9), image(12)]);
   assert.notEqual(changed[0].messageSetHash, first[0].messageSetHash);
-  assert.notEqual(changed[0].plannedWhatsappMessageId, first[0].plannedWhatsappMessageId);
+  assert.notEqual(changed[1].plannedWhatsappMessageId, first[1].plannedWhatsappMessageId);
 });
 
 test('channels without albums keep one part per attachment', () => {
@@ -215,43 +239,57 @@ const stored = (part: any, state: string, whatsappMessageId?: string) => ({
   claimGeneration: 0,
 });
 
-test('the album container is never reported to Chatwoot as a delivery part', async () => {
-  const parts = buildParts([image(10), image(11), pdf(12)]);
-  const rows = parts.map((part) => stored(part, 'callback_pending', `WAID:${part.partIndex}`));
-  const store = new ChatwootOutboundPrismaStore({
-    chatwootOutboundOperation: { findMany: async () => rows },
-  } as any);
+test('the album container is never reported; the part with the text leads the delivery parts', async () => {
+  const attachmentOf = (rows: any[], partKey: string) =>
+    rows.find((row) => row.operationKey === partKey)?.payload.attachmentId;
+  const statusOf = async (attachments: any[]) => {
+    const rows = buildParts(attachments).map((part) => stored(part, 'callback_pending', `WAID:${part.partIndex}`));
+    const status = await new ChatwootOutboundPrismaStore({
+      chatwootOutboundOperation: { findMany: async () => rows },
+    } as any).messageStatus(rows[0] as StoredChatwootOutboundOperation);
+    return { rows, status };
+  };
 
-  const status = await store.messageStatus(rows[0] as StoredChatwootOutboundOperation);
+  // [photo, photo, pdf]: the text is on the PDF, so Chatwoot's message maps to it (callback part 0);
+  // the caption-less album photos map only to their own attachments.
+  const { rows, status } = await statusOf([image(10), image(11), pdf(12)]);
   assert.equal(status.outcome, 'success');
   assert.equal(status.leader, true);
-  assert.deepEqual(
-    status.callbackParts.map((part) => [part.sourceId, part.partIndex, part.partCount]),
-    [
-      ['WAID:1', 0, 3],
-      ['WAID:2', 1, 3],
-      ['WAID:3', 2, 3],
-    ],
-  );
   assert.equal(status.expectedCallbackParts, 3);
-  // [pdf, photo, photo] now leads with the album container (task 48): still every media part, never the container.
-  const permit = buildParts([pdf(10), image(11), image(12)]).map((part) =>
-    stored(part, 'callback_pending', `WAID:${part.partIndex}`),
-  );
-  const permitStatus = await new ChatwootOutboundPrismaStore({
-    chatwootOutboundOperation: { findMany: async () => permit },
-  } as any).messageStatus(permit[0] as StoredChatwootOutboundOperation);
-  assert.equal(permitStatus.leader, true);
-  assert.equal(permitStatus.expectedCallbackParts, 3);
   assert.deepEqual(
-    permitStatus.callbackParts.map((part) => [
+    status.callbackParts.map((part) => [
       part.sourceId,
-      permit.find((row) => row.operationKey === part.partKey)?.payload.attachmentId,
+      attachmentOf(rows, part.partKey),
+      part.partIndex,
+      part.partCount,
     ]),
     [
-      ['WAID:1', 11],
-      ['WAID:2', 12],
-      ['WAID:3', 10],
+      ['WAID:3', 12, 0, 3],
+      ['WAID:1', 10, 1, 3],
+      ['WAID:2', 11, 2, 3],
+    ],
+  );
+
+  // [pdf, photo, photo]: the PDF with the text leads; never the container.
+  const permit = await statusOf([pdf(10), image(11), image(12)]);
+  assert.equal(permit.status.leader, true);
+  assert.equal(permit.status.expectedCallbackParts, 3);
+  assert.deepEqual(
+    permit.status.callbackParts.map((part) => [part.sourceId, attachmentOf(permit.rows, part.partKey)]),
+    [
+      ['WAID:0', 10],
+      ['WAID:2', 11],
+      ['WAID:3', 12],
+    ],
+  );
+
+  // Photos only: the album's first photo carries the caption and leads.
+  const photos = await statusOf([image(20), image(21)]);
+  assert.deepEqual(
+    photos.status.callbackParts.map((part) => [part.sourceId, attachmentOf(photos.rows, part.partKey)]),
+    [
+      ['WAID:1', 20],
+      ['WAID:2', 21],
     ],
   );
 });
@@ -464,9 +502,9 @@ const durableSend = async (parts: any[], options: { headerFails?: boolean } = {}
   return { containers, media, errors };
 };
 
-test('durable send [pdf, photo, photo]: album header, photos joined with the caption, then the PDF', async () => {
+test('durable send [pdf, photo, photo]: PDF with the text, album header, photos joined with no caption', async () => {
   const parts = buildParts([pdf(10), image(11), image(12)]);
-  const parent = parts[0].plannedWhatsappMessageId;
+  const parent = parts[1].plannedWhatsappMessageId;
   const { containers, media, errors } = await durableSend(parts);
 
   assert.deepEqual(errors, []);
@@ -477,9 +515,9 @@ test('durable send [pdf, photo, photo]: album header, photos joined with the cap
   assert.deepEqual(
     media.map((data) => [data.mediatype, data.albumParentKey?.id, data.caption]),
     [
-      ['image', parent, 'caption'],
+      ['document', undefined, 'caption'],
       ['image', parent, undefined],
-      ['document', undefined, undefined],
+      ['image', parent, undefined],
     ],
   );
 });
@@ -493,9 +531,9 @@ test('a failed album header leaves no orphans: its photos go out as plain single
   assert.deepEqual(
     media.map((data) => [data.mediatype, data.albumParentKey, data.caption]),
     [
-      ['image', undefined, 'caption'],
       ['image', undefined, undefined],
-      ['document', undefined, undefined],
+      ['image', undefined, undefined],
+      ['document', undefined, 'caption'],
     ],
   );
 });
