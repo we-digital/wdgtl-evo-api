@@ -10,6 +10,7 @@ import { proto } from 'baileys';
 // (whatsmeow msgsecret.go). The GCM tag authenticates the result, so trying each
 // explicit PN/LID spelling of the same author cannot accept a forged or wrong edit.
 export const WHATSAPP_SECRET_EDIT_TYPE = 2;
+// Reactions use the same derivation with use case "Enc Reaction" (encReactionMessage).
 const PROTOCOL_MESSAGE_EDIT = 14;
 
 type Key = {
@@ -77,6 +78,37 @@ function authorJids(key: Key, group: boolean, ownJids: string[]): string[] {
   return group ? jids(key.participant, key.participantAlt) : jids(key.remoteJid, key.remoteJidAlt);
 }
 
+/**
+ * Open a message-secret add-on: HKDF-SHA256 (empty salt = 32 zero bytes) over
+ * `targetId + originalSender + addonSender + useCase`, then AES-256-GCM, as upstream
+ * Baileys `nodeMessageSecretCrypto.decryptAddon` (no AAD for edits and reactions).
+ * Every explicit spelling pair is tried; the GCM tag accepts only the right one.
+ */
+function openSecretAddon(
+  secret: Buffer,
+  iv: Buffer,
+  payload: Buffer,
+  targetId: string,
+  origins: string[],
+  senders: string[],
+  useCase: 'Message Edit' | 'Enc Reaction',
+): Buffer | undefined {
+  for (const origin of origins) {
+    for (const sender of senders) {
+      const info = Buffer.from(`${targetId}${origin}${sender}${useCase}`);
+      const key = Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), info, 32));
+      try {
+        const decipher = createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAuthTag(payload.subarray(-16));
+        return Buffer.concat([decipher.update(payload.subarray(0, -16)), decipher.final()]);
+      } catch {
+        continue;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function decryptWhatsappSecretEdit(input: {
   envelopeKey: Key;
   encrypted: Record<string, any>;
@@ -111,22 +143,7 @@ export function decryptWhatsappSecretEdit(input: {
   if (secret.length !== 32 || iv.length !== 12 || payload.length < 16)
     throw new Error('Encrypted edit secret or payload is unavailable');
 
-  let plaintext: Buffer | undefined;
-  for (const origin of candidates) {
-    for (const editor of candidates) {
-      const info = Buffer.from(`${target.id}${origin}${editor}Message Edit`);
-      const key = Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), info, 32));
-      try {
-        const decipher = createDecipheriv('aes-256-gcm', key, iv);
-        decipher.setAuthTag(payload.subarray(-16));
-        plaintext = Buffer.concat([decipher.update(payload.subarray(0, -16)), decipher.final()]);
-      } catch {
-        continue;
-      }
-      break;
-    }
-    if (plaintext) break;
-  }
+  const plaintext = openSecretAddon(secret, iv, payload, target.id, candidates, candidates, 'Message Edit');
   if (!plaintext) throw new Error('Encrypted edit authentication failed');
 
   const inner = proto.Message.toObject(proto.Message.decode(plaintext), {
@@ -156,4 +173,83 @@ export function decryptWhatsappSecretEdit(input: {
     message: protocol.editedMessage,
     timestamp,
   };
+}
+
+export function encryptedWhatsappReaction(message: unknown): Record<string, any> | null {
+  const encrypted = (message as any)?.encReactionMessage;
+  return encrypted && typeof encrypted === 'object' ? encrypted : null;
+}
+
+/** An encrypted reaction EVO must open itself on the live path (older Baileys only). */
+export function liveEncryptedWhatsappReaction(
+  message: unknown,
+  baileysOpensAddons = BAILEYS_OPENS_MESSAGE_ADDONS,
+): Record<string, any> | null {
+  return baileysOpensAddons ? null : encryptedWhatsappReaction(message);
+}
+
+export type OpenedWhatsappReaction = {
+  key: { id: string; remoteJid: string; fromMe: boolean; participant?: string };
+  text: string;
+  senderTimestampMs?: number;
+};
+
+/**
+ * The plain reactionMessage an encReactionMessage stands for, keyed to the stored
+ * original in this receiver's view, so it takes the plain reaction path.
+ */
+export function plainWhatsappReaction(
+  envelopeKey: Key,
+  original: Key,
+  reaction: { text?: unknown; senderTimestampMs?: unknown },
+) {
+  if (typeof reaction?.text !== 'string') throw new Error('Encrypted reaction text is unavailable');
+  const stamp = Number(reaction.senderTimestampMs);
+  const opened: OpenedWhatsappReaction = {
+    key: {
+      id: original.id!,
+      remoteJid: envelopeKey.remoteJid!,
+      fromMe: !!original.fromMe,
+      ...(original.participant && !original.fromMe ? { participant: original.participant } : {}),
+    },
+    text: reaction.text,
+    ...(Number.isSafeInteger(stamp) && stamp > 0 ? { senderTimestampMs: stamp } : {}),
+  };
+  return opened;
+}
+
+export function decryptWhatsappSecretReaction(input: {
+  envelopeKey: Key;
+  encrypted: Record<string, any>;
+  original: { key: Key; message: Record<string, any> | null };
+  ownJids?: string[];
+}): OpenedWhatsappReaction {
+  const { envelopeKey, encrypted, original } = input;
+  const target = encrypted?.targetMessageKey as Key | undefined;
+  const originalKey = original.key || {};
+  if (
+    !target?.id ||
+    target.id !== originalKey.id ||
+    typeof envelopeKey?.fromMe !== 'boolean' ||
+    typeof envelopeKey.remoteJid !== 'string' ||
+    ![originalKey.remoteJid, originalKey.remoteJidAlt].includes(envelopeKey.remoteJid)
+  )
+    throw new Error('Encrypted reaction target identity differs');
+  const group = envelopeKey.remoteJid.endsWith('@g.us');
+  const ownJids = input.ownJids || [];
+  const authors = authorJids(originalKey, group, ownJids);
+  const reactors = authorJids(envelopeKey, group, ownJids);
+  if (!authors.length || !reactors.length) throw new Error('Encrypted reaction sender is unavailable');
+  const secret = secretEditBytes(original.message?.messageContextInfo?.messageSecret);
+  const iv = secretEditBytes(encrypted.encIv);
+  const payload = secretEditBytes(encrypted.encPayload);
+  if (secret.length !== 32 || iv.length !== 12 || payload.length < 16)
+    throw new Error('Encrypted reaction secret or payload is unavailable');
+  const plaintext = openSecretAddon(secret, iv, payload, target.id, authors, reactors, 'Enc Reaction');
+  if (!plaintext) throw new Error('Encrypted reaction authentication failed');
+  const reaction = proto.Message.ReactionMessage.toObject(proto.Message.ReactionMessage.decode(plaintext), {
+    longs: Number,
+  }) as Record<string, any>;
+  if (reaction.key?.id && reaction.key.id !== target.id) throw new Error('Encrypted reaction inner target differs');
+  return plainWhatsappReaction(envelopeKey, originalKey, reaction);
 }

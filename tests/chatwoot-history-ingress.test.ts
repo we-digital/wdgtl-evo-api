@@ -9,7 +9,7 @@ import ts from 'typescript';
 import { persistHistoryIngress } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-history-ingress';
 import { ChatwootInboundPrismaStore } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-prisma-store';
 import { inboundDeliveryId, inboundPayloadHash } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
-import { liveEncryptedWhatsappEdit } from '../src/api/integrations/channel/whatsapp/whatsapp-secret-edit';
+import * as secretAddons from '../src/api/integrations/channel/whatsapp/whatsapp-secret-edit';
 
 function source(index = 0) {
   return { instanceId: 'history-synthetic', key: { id: `source-${index}`, remoteJid: '10000000001@s.whatsapp.net', fromMe: false },
@@ -117,7 +117,7 @@ function visit(node:ts.Node) {
 }
 visit(ast);
 function callback(name:string, context:any, extra:any={}) {
-  const bindings = {Long:{isLong:()=>false},proto:{Message:{ProtocolMessage:{Type:{MESSAGE_EDIT:14}}},HistorySync:{HistorySyncType:{ON_DEMAND:6}}},Events:{MESSAGES_SET:'messages.set'},console:{log(){}},liveEncryptedWhatsappEdit,...extra};
+  const bindings = {Long:{isLong:()=>false},proto:{Message:{ProtocolMessage:{Type:{MESSAGE_EDIT:14}}},HistorySync:{HistorySyncType:{ON_DEMAND:6}}},Events:{MESSAGES_SET:'messages.set'},console:{log(){}},...secretAddons,...extra};
   const code = ts.transpileModule(`const handler=${callbacks[name]}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
   return new Function(...Object.keys(bindings),code+';return handler').call(context,...Object.values(bindings));
 }
