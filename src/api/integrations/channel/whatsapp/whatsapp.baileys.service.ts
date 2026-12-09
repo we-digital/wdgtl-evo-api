@@ -220,6 +220,7 @@ import {
   whatsappEditAllowed,
 } from './whatsapp-edit-restrictions';
 import { EventStepQueue, eventStepStallMs } from './whatsapp-event-queue';
+import { decryptWhatsappSecretEdit, encryptedWhatsappEdit } from './whatsapp-secret-edit';
 
 export interface ExtendedIMessageKey extends proto.IMessageKey {
   remoteJidAlt?: string;
@@ -764,6 +765,42 @@ export class BaileysStartupService extends ChannelStartupService {
       await this.sendDataWebhook(Events.MESSAGES_EDITED, { key: sourceKey, editedMessage: edit.message });
       if (destinationAcknowledged) await this.baileysCache.set(cacheKey, version, this.UPDATE_CACHE_TTL_SECONDS);
     });
+  }
+
+  // A secretEncryptedMessage edit (secretEncType MESSAGE_EDIT) carries the edit encrypted
+  // with the original's messageSecret; open it and apply it like a plaintext edit.
+  private async applyEncryptedWhatsappEdit(received: WAMessage): Promise<void> {
+    const encrypted = encryptedWhatsappEdit(received.message);
+    const key = received.key as Record<string, any>;
+    const targetId = encrypted?.targetMessageKey?.id;
+    if (!encrypted || !targetId || typeof key?.remoteJid !== 'string' || typeof key.fromMe !== 'boolean')
+      throw new Error('Encrypted edit identity is unavailable');
+    const originals = await this.prismaRepository.message.findMany({
+      where: {
+        instanceId: this.instanceId,
+        AND: [
+          { key: { path: ['id'], equals: targetId } },
+          { key: { path: ['fromMe'], equals: key.fromMe } },
+          {
+            OR: [
+              { key: { path: ['remoteJid'], equals: key.remoteJid } },
+              { key: { path: ['remoteJidAlt'], equals: key.remoteJid } },
+            ],
+          },
+        ],
+      },
+      take: 2,
+    });
+    if (originals.length !== 1) throw new Error('Encrypted edit original is missing or ambiguous');
+    const user = this.client?.user as { id?: string; lid?: string } | undefined;
+    const edit = decryptWhatsappSecretEdit({
+      envelopeKey: key,
+      encrypted,
+      envelopeTimestamp: Number(received.messageTimestamp),
+      original: { key: originals[0].key as any, message: originals[0].message as any },
+      ownJids: [user?.id, user?.lid, this.instance.wuid].filter((jid): jid is string => typeof jid === 'string'),
+    });
+    await this.applyNativeWhatsappEdit(edit.key, edit.message, edit.timestamp);
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
@@ -1481,6 +1518,21 @@ export class BaileysStartupService extends ChannelStartupService {
             if (text == 'onDemandHistSync') {
               const messageId = await this.client.fetchMessageHistory(50, received.key, received.messageTimestamp!);
               console.log('requested on-demand sync, id=', messageId);
+            }
+          }
+
+          if (encryptedWhatsappEdit(received?.message)) {
+            // The envelope is still stored below as before (history recovery reads it).
+            try {
+              await this.applyEncryptedWhatsappEdit(received);
+            } catch (error) {
+              this.logger.warn(
+                JSON.stringify({
+                  event: 'whatsapp_encrypted_edit_unapplied',
+                  instanceId: this.instanceId,
+                  reason: String((error as Error)?.message || error).slice(0, 120),
+                }),
+              );
             }
           }
 

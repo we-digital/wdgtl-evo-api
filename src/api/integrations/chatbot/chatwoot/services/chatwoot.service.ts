@@ -257,6 +257,10 @@ import {
   providerDeleteFastPath,
   ProviderDeleteLimiter,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-provider-deletion';
+import {
+  chatwootProviderEditRequest,
+  ChatwootProviderEditTarget,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-provider-edit-request';
 import { resolveWhatsappReactionKey } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-reaction-key';
 import {
   buildWhatsappReactionActor,
@@ -1467,29 +1471,8 @@ export class ChatwootService {
     return phone;
   }
 
-  public async applyWhatsappProviderEdit(
-    provider: ChatwootModel,
-    target: {
-      messageId: number;
-      conversationId: number;
-      sourceId: string;
-      direction: string;
-      content: string;
-      providerRecoveryGuard?: { content: string | null; content_attributes: unknown };
-    },
-  ): Promise<void> {
-    await this.privilegedChatwootRequest(provider, {
-      method: 'POST',
-      path: `/api/v1/accounts/${provider.accountId}/conversations/${target.conversationId}/messages/${target.messageId}/edit`,
-      data: {
-        content: target.content,
-        source_id: target.sourceId,
-        message_type: target.direction,
-        skip_native: true,
-        provider_source: 'whatsapp',
-        ...(target.providerRecoveryGuard ? { provider_recovery_guard: target.providerRecoveryGuard } : {}),
-      },
-    });
+  public async applyWhatsappProviderEdit(provider: ChatwootModel, target: ChatwootProviderEditTarget): Promise<void> {
+    await this.privilegedChatwootRequest(provider, chatwootProviderEditRequest(provider.accountId, target));
   }
 
   public getCache() {

@@ -29,6 +29,12 @@ export function normalizedWhatsappEdit(key: unknown, message: unknown, timestamp
   )
     throw new Error('Native normalized edit identity or payload is unavailable');
   const body = ownFields(message);
+  // A document caption edit arrives wrapped; the stored original is the flat documentMessage.
+  const wrapped = (body.documentWithCaptionMessage as any)?.message?.documentMessage;
+  if (wrapped && typeof wrapped === 'object' && body.documentMessage === undefined) {
+    delete body.documentWithCaptionMessage;
+    body.documentMessage = wrapped;
+  }
   const supported = [
     'conversation',
     'extendedTextMessage',
