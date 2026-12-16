@@ -345,6 +345,16 @@ export class InstanceController {
     }
   }
 
+  /** A real change of number: the next scan, within 10 minutes, may be a phone with another number. */
+  public async allowPhoneChange({ instanceName }: InstanceDto) {
+    const instance = this.waMonitor.waInstances[instanceName];
+    if (typeof instance?.allowPhoneChange !== 'function')
+      throw new BadRequestException('The "' + instanceName + '" instance does not exist');
+    if (instance.connectionStatus?.state === 'open')
+      throw new BadRequestException('The "' + instanceName + '" instance is connected, log it out first');
+    return { instanceName, ...instance.allowPhoneChange() };
+  }
+
   public async restartInstance({ instanceName }: InstanceDto) {
     try {
       const instance = this.waMonitor.waInstances[instanceName];

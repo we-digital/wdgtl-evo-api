@@ -1568,3 +1568,20 @@ example undecryptable ones) still covers everything up to the time of the read, 
 old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
+
+## 2026-12-17 — Only the saved phone can scan an instance's QR code
+
+Every scan is checked, also one by an Admin. `createClient` reads the saved `ownerJid` and `number` when the session has no keys yet. The phone's own number comes with the first `creds.update` of a pairing, before Baileys answers the phone and before WhatsApp sends anything. `scanned-phone.ts` compares the two:
+
+| Result | When | What happens |
+| --- | --- | --- |
+| same | the saved phone | connects as before |
+| wrong | both are phone numbers from WhatsApp and their last 8 digits differ | refused |
+| first | no phone was connected before | connects, its number is saved |
+| unverified | a LID, another spelling, only a typed number that differs, or the saved number can't be read | connects and is reported |
+
+A refused phone gets no answer, so the pairing stays unfinished. The socket is closed and nothing of it is handled. The keys are deleted, the saved number, chats and settings stay. The only event is `connection.update` with `state: close`, `statusReason: 409` and `scannedPhone: "wrong"`, without a number. There is no `logout.instance`. The other results come as `scannedPhone` with the next `open`.
+
+A real change of number: `POST /instance/allowPhoneChange/:instance` while the instance is logged out. The next scan within 10 minutes may be another phone (`scannedPhone: "changed"`). The permission is kept in memory, so a restart of EVO ends it.
+
+An ordinary reconnect has keys and is never checked.
