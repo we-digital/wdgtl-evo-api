@@ -222,6 +222,7 @@ import {
 } from './normalized-whatsapp-edit';
 import { persistNativeForwardMessage } from './persist-native-forward-message';
 import { RecentOutboundMessages } from './recent-outbound-messages';
+import { compareScannedPhone, ScannedPhone } from './scanned-phone';
 import { SendRecipientCache } from './send-recipient-cache';
 import { StanzaTrace, traceBaileysLogger } from './stanza-trace';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
@@ -314,6 +315,10 @@ async function getVideoDuration(input: Buffer | string | Readable): Promise<numb
 // Defense-in-depth group sender-key-memory reset interval (see refreshGroupSenderKey).
 export const GROUP_SENDER_KEY_RESET_INTERVAL_MS = 10 * 60_000;
 
+export const PHONE_CHANGE_WINDOW_MS = 10 * 60_000;
+/** Not one of WhatsApp's close codes, so nobody takes it for a logout (401) or a restart (515). */
+export const WRONG_PHONE_REASON = 409;
+
 export class BaileysStartupService extends ChannelStartupService {
   private readonly nativeEditQueue = new NativeWhatsappEditQueue();
   // encReactionMessage envelopes Baileys will open and emit on messages.reaction (newer Baileys).
@@ -387,6 +392,13 @@ export class BaileysStartupService extends ChannelStartupService {
   }
   private clientGeneration = 0;
 
+  // Whose phone scans the QR code. The saved number is read when the socket is made, because the answer is needed at once.
+  private awaitingScan = false;
+  private savedPhone: { ownerJid: string | null; number: string | null } | null = null;
+  private phoneChangeAllowedUntil = 0;
+  // Told once, with the next "open": a phone that connected without being the saved one for sure.
+  private scannedPhone: Exclude<ScannedPhone, 'same' | 'wrong'> | 'changed' | null = null;
+
   // Cache TTL constants (in seconds)
   private readonly MESSAGE_CACHE_TTL_SECONDS = 5 * 60; // 5 minutes - avoid duplicate message processing
   private readonly UPDATE_CACHE_TTL_SECONDS = 30 * 60; // 30 minutes - avoid duplicate status updates
@@ -431,6 +443,55 @@ export class BaileysStartupService extends ChannelStartupService {
     if (sessionExists) {
       await this.prismaRepository.session.delete({ where: { sessionId: this.instanceId } });
     }
+  }
+
+  /** An Admin lets one scan, in the next 10 minutes, connect a phone with another number. */
+  public allowPhoneChange() {
+    this.phoneChangeAllowedUntil = Date.now() + PHONE_CHANGE_WINDOW_MS;
+    return { allowedUntil: new Date(this.phoneChangeAllowedUntil).toISOString() };
+  }
+
+  /**
+   * Called with the first credentials a scan brings, before Baileys answers the phone. Closing the socket here leaves the
+   * pairing unfinished: WhatsApp has sent no chat, contact or history yet, and the new keys are never saved.
+   */
+  private acceptsScannedPhone(me: { id?: string; lid?: string }): boolean {
+    const phone = compareScannedPhone(me, this.savedPhone);
+    const changeAllowed = Date.now() < this.phoneChangeAllowedUntil;
+    this.phoneChangeAllowedUntil = 0;
+    if (phone !== 'wrong' || changeAllowed) {
+      this.scannedPhone = phone === 'same' ? null : phone === 'wrong' ? 'changed' : phone;
+      this.logger.info(`Scanned phone: ${this.scannedPhone ?? phone}`);
+      return true;
+    }
+    this.endSession = true; // nothing of this socket is handled any more
+    void Promise.resolve(this.client.end(new Error('Another phone scanned the QR code'))).catch(() => undefined);
+    void this.forgetWrongPhone();
+    return false;
+  }
+
+  private async forgetWrongPhone() {
+    this.logger.warn(`Instance "${this.instance.name}": another phone scanned the QR code and was refused`);
+    const attempt = async (work: () => unknown) => {
+      try {
+        await work();
+      } catch (error) {
+        this.logger.error(`Refused phone, clean-up failed: ${formatCaughtError(error)}`);
+      }
+    };
+    await attempt(() => (this.instance.authState as { removeCreds?: () => Promise<void> }).removeCreds?.());
+    await attempt(() => this.prismaRepository.session.deleteMany({ where: { sessionId: this.instanceId } }));
+    await attempt(() =>
+      this.prismaRepository.instance.update({ where: { id: this.instanceId }, data: { connectionStatus: 'close' } }),
+    );
+    this.instance.qrcode = { count: 0 };
+    // Only now may a new QR code be asked for: it starts with fresh keys.
+    this.stateConnection = { state: 'close', statusReason: WRONG_PHONE_REASON };
+    this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+      instance: this.instance.name,
+      ...this.stateConnection,
+      scannedPhone: 'wrong',
+    });
   }
 
   public async getProfileName() {
@@ -665,7 +726,9 @@ export class BaileysStartupService extends ChannelStartupService {
         profileName: await this.getProfileName(),
         profilePictureUrl: this.instance.profilePictureUrl,
         ...this.stateConnection,
+        ...(this.scannedPhone ? { scannedPhone: this.scannedPhone } : {}),
       });
+      this.scannedPhone = null;
     }
 
     if (connection === 'connecting') {
@@ -1046,8 +1109,22 @@ export class BaileysStartupService extends ChannelStartupService {
     this.logger.info('Completed one-shot WhatsApp history acquisition bootstrap');
   }
 
+  private async readSavedPhone() {
+    try {
+      return await this.prismaRepository.instance.findUnique({
+        where: { id: this.instanceId },
+        select: { ownerJid: true, number: true },
+      });
+    } catch (error) {
+      this.logger.error(`Saved phone not read: ${formatCaughtError(error)}`);
+      return null;
+    }
+  }
+
   private async createClient(number?: string): Promise<WASocket> {
     this.instance.authState = await this.defineAuthState();
+    this.awaitingScan = !this.instance.authState?.state?.creds?.account;
+    this.savedPhone = this.awaitingScan ? await this.readSavedPhone() : null;
     await this.prepareHistorySyncLifecycle();
     this.logger.info(
       `WhatsApp history strategy: ${this.historySyncFullRequestedForSocket ? 'full for a new source' : 'incremental for an existing source'}`,
@@ -2609,6 +2686,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.client.ev.process(async (events) => {
       if (this.endSession) return;
+
+      // First of all and without waiting: Baileys answers the phone right after this event.
+      const paired = events['creds.update'];
+      if (this.awaitingScan && paired?.account && paired.me?.id) {
+        this.awaitingScan = false;
+        if (!this.acceptsScannedPhone(paired.me)) return;
+      }
 
       // Connection state and credentials never wait behind message processing: a
       // stalled data step must not hide a close (restart/reconnect) or lose new keys.
