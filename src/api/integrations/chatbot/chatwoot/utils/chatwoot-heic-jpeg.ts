@@ -3,13 +3,16 @@
 // Chatwoot cannot preview iPhone HEIC photos ("Preview not available"). EVO and
 // the Telegram listener share one converter: the recognizer's POST /v1/media/jpeg.
 // Detection is local, so other media costs nothing. When the converter is off,
-// unreachable, slow or refuses the file, the original bytes are kept.
+// unreachable, slow or refuses the file, the original bytes are kept. A converter
+// that is down, restarting or busy is asked again within the same 20 seconds.
 
 const HEIC_EXTENSIONS = new Set(['.heic', '.heif', '.hif']);
 const HEIC_MIMETYPES = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
 // ISO BMFF "ftyp" major brands used by HEIC/HEIF stills and sequences.
 const HEIC_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1']);
 export const MEDIA_CONVERTER_TIMEOUT_MS = 20_000;
+const RETRY_PAUSE_MS = 2_000;
+const TRY_AGAIN = new Set([429, 502, 503, 504]);
 export const MEDIA_CONVERTER_MAX_BYTES = 25 * 1024 * 1024;
 
 export type HeicMedia = { bytes: Buffer; fileName: string; mimetype?: string | null };
@@ -45,7 +48,10 @@ export function mediaConverterConfig(env: NodeJS.ProcessEnv = process.env): Medi
 }
 
 export class MediaConverterError extends Error {
-  constructor(code: string) {
+  constructor(
+    code: string,
+    readonly status?: number,
+  ) {
     super(code);
     this.name = code;
   }
@@ -55,20 +61,43 @@ function isJpeg(bytes: Buffer): boolean {
   return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export async function convertToJpeg(
   bytes: Buffer,
   config: MediaConverterConfig,
   fetchImpl: typeof fetch = fetch,
+  pause: (ms: number) => Promise<void> = sleep,
+): Promise<Buffer> {
+  const signal = AbortSignal.timeout(config.timeoutMs);
+  const lastStart = Date.now() + config.timeoutMs - RETRY_PAUSE_MS;
+  for (;;) {
+    try {
+      return await convertOnce(bytes, config, fetchImpl, signal);
+    } catch (error) {
+      const refused = error instanceof MediaConverterError && !TRY_AGAIN.has(error.status ?? 0);
+      const timedOut = signal.aborted || (error as Error)?.name === 'TimeoutError';
+      if (refused || timedOut || Date.now() >= lastStart) throw error;
+    }
+    await pause(RETRY_PAUSE_MS);
+  }
+}
+
+async function convertOnce(
+  bytes: Buffer,
+  config: MediaConverterConfig,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
 ): Promise<Buffer> {
   const response = await fetchImpl(`${config.url}/v1/media/jpeg`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/octet-stream' },
     body: new Uint8Array(bytes),
-    signal: AbortSignal.timeout(config.timeoutMs),
+    signal,
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw new MediaConverterError(`MediaConverterHttp${response.status}`);
+    throw new MediaConverterError(`MediaConverterHttp${response.status}`, response.status);
   }
   const jpeg = Buffer.from(await response.arrayBuffer());
   if (!isJpeg(jpeg)) throw new MediaConverterError('MediaConverterNotJpeg');
