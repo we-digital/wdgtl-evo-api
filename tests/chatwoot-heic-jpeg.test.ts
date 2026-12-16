@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  convertToJpeg,
   heicMediaAsJpeg,
   isHeicMedia,
   jpegFileName,
@@ -85,4 +86,33 @@ test('converter errors keep the original and log only the error class', async ()
     assert.deepEqual(Object.keys(logged[0]).sort(), ['errorClass', 'ms']);
     assert.ok(!JSON.stringify(logged[0]).includes('IMG_1'));
   }
+});
+
+test('a converter that is down or busy is asked again within the time limit', async () => {
+  const config = { url: 'https://converter.test', apiKey: 'k', timeoutMs: 20_000 };
+  const answers: (Response | Error)[] = [
+    new TypeError('fetch failed'),
+    new Response('busy', { status: 503 }),
+    new Response(jpeg),
+  ];
+  const { impl, calls } = fakeFetch(() => {
+    const answer = answers.shift()!;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  const pauses: number[] = [];
+  const result = await convertToJpeg(heic, config, impl, async (ms) => void pauses.push(ms));
+  assert.deepEqual(result, jpeg);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(pauses, [2000, 2000]);
+
+  // A refusal is about the file: one try. No time left: no second try either.
+  const refused = fakeFetch(() => new Response('no', { status: 422 }));
+  await assert.rejects(convertToJpeg(heic, config, refused.impl, async () => {}), { name: 'MediaConverterHttp422' });
+  assert.equal(refused.calls.length, 1);
+  const late = fakeFetch(() => new Response('busy', { status: 503 }));
+  await assert.rejects(convertToJpeg(heic, { ...config, timeoutMs: 1000 }, late.impl, async () => {}), {
+    name: 'MediaConverterHttp503',
+  });
+  assert.equal(late.calls.length, 1);
 });
