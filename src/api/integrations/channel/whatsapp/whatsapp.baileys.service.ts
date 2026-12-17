@@ -615,10 +615,6 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection === 'open') {
-      if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled)
-        await this.chatwootService.numberLinks
-          .opened(this.instanceId)
-          .catch((error) => this.logger.error(`Connection time not noted: ${error?.name || 'Error'}`));
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       const currentOwnerJid = jidNormalizedUser(this.instance.wuid);
       this.instance.ownerJid = currentOwnerJid;
@@ -642,6 +638,12 @@ export class BaileysStartupService extends ChannelStartupService {
         name: ${formattedName}
       `,
       );
+
+      // Before the update: a number without a note yet starts from the time of its last change there.
+      if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled)
+        await this.chatwootService.numberLinks
+          .opened(this.instanceId)
+          .catch((error) => this.logger.error(`Connection time not noted: ${error?.name || 'Error'}`));
 
       await this.prismaRepository.instance.update({
         where: { id: this.instanceId },

@@ -64,9 +64,23 @@ export class NumberLinks {
   constructor(
     private readonly store: NumberLinkStore,
     private readonly now = () => Math.floor(Date.now() / 1000),
+    private readonly limitMs = 3_000,
   ) {}
 
-  async opened(instanceId: string): Promise<void> {
+  // A cache that does not answer must not hold up a connection or a message.
+  private limited<T>(work: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('NumberLinkTimeout')), this.limitMs);
+    });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  }
+
+  opened(instanceId: string): Promise<void> {
+    return this.limited(this.open(instanceId));
+  }
+
+  private async open(instanceId: string): Promise<void> {
     const now = this.now();
     const link = (await this.resumed(instanceId)) ?? { firstAt: now, resumeFrom: now };
     await this.keep(instanceId, { ...link, lastAt: now, openedAt: now });
@@ -76,14 +90,14 @@ export class NumberLinks {
   async beat(instanceId: string): Promise<void> {
     const link = this.live.get(instanceId);
     if (!link) return this.opened(instanceId);
-    await this.keep(instanceId, { ...link, lastAt: this.now() });
+    await this.limited(this.keep(instanceId, { ...link, lastAt: this.now() }));
   }
 
   async get(instanceId: string): Promise<NumberLink | null> {
     const link = this.live.get(instanceId);
     if (link) return link;
     // Late messages can come in before the connection is noted: the same answer as right after it.
-    const resumed = await this.resumed(instanceId);
+    const resumed = await this.limited(this.resumed(instanceId));
     return resumed && { ...resumed, lastAt: resumed.resumeFrom, openedAt: this.now() };
   }
 

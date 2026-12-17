@@ -82,6 +82,17 @@ test('a number from before this was recorded: what the tables of EVO say', async
   assert.equal(lateSince(await links.get('a')), NOW - 54 * H);
 });
 
+test('a cache that never answers holds nothing up', async () => {
+  const never = () => new Promise<any>(() => undefined);
+  const links = new NumberLinks({ get: never, set: never, seed: never }, () => NOW, 20);
+  await assert.rejects(links.opened('a'), /NumberLinkTimeout/);
+  await assert.rejects(links.get('a'), /NumberLinkTimeout/);
+  // Only writing hangs: the connection is known all the same.
+  const half = new NumberLinks({ get: async () => null, set: never, seed: async () => null }, () => NOW, 20);
+  await assert.rejects(half.opened('a'), /NumberLinkTimeout/);
+  assert.equal(lateSince(await half.get('a')), NOW);
+});
+
 test('a failed write is tried again, the last error is not hidden', async () => {
   let n = 0;
   assert.equal(await tryAgain(async () => (++n < 3 ? Promise.reject(new Error('busy')) : n), [0, 0]), 3);

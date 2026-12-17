@@ -6887,7 +6887,8 @@ export class ChatwootService {
       throw new Error('InboundHistoryInstanceMismatch');
     const provider = await this.getProvider(instance);
     const enabled = this.configService.get<Chatwoot>('CHATWOOT').ENABLED && provider?.enabled;
-    const link = enabled ? await this.numberLinks.get(instance.instanceId) : null;
+    // Without an answer the message is stored all the same; the nightly comparison names it if it got no entry.
+    const link = enabled ? await this.numberLinks.get(instance.instanceId).catch((): null => null) : null;
     const now = Date.now() / 1000;
     let edge = 0;
     const settings = await this.prismaRepository.setting.findUnique({ where: { instanceId: instance.instanceId } });
@@ -6934,7 +6935,7 @@ export class ChatwootService {
 
   /** From when on EVO must keep the messages of a history package, in seconds. */
   public async lateMessagesSince(instance: InstanceDto): Promise<number> {
-    return lateSince(await this.numberLinks.get(instance.instanceId));
+    return lateSince(await tryAgain(() => this.numberLinks.get(instance.instanceId)).catch((): null => null));
   }
 
   /** The message itself came after the line "only visible on the phone": it takes the place of the line. */
