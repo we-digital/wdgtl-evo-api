@@ -29,8 +29,10 @@ test('every ChatwootService shares one avatar queue per WhatsApp number', async 
       waMonitor as any,
       { get: () => ({}) } as any,
       {} as any,
-      cacheService as any,
+      // The cache that changes its name with every release: the picture checks must not be there.
+      {} as any,
     ) as any;
+    service.avatarMarkersValue = cacheService;
     service.logger = { info: () => undefined, warn: () => undefined, error: () => undefined, verbose: () => undefined };
     service.findAvatarContact = async () => ({ id: 7, hasAvatar: false });
     return service;
