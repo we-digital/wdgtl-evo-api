@@ -6211,6 +6211,7 @@ export class ChatwootService {
       'audioMessage',
       'videoMessage',
       'stickerMessage',
+      'ptvMessage', // a round video
       'viewOnceMessageV2',
     ];
 

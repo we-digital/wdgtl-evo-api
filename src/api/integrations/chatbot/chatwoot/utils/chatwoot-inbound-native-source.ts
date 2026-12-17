@@ -349,7 +349,14 @@ export function inboundNativeSnapshot(sources: InboundPayload[]): string {
   );
 }
 
-const historyMediaTypes = ['documentMessage', 'imageMessage', 'videoMessage', 'audioMessage', 'stickerMessage'];
+const historyMediaTypes = [
+  'documentMessage',
+  'imageMessage',
+  'videoMessage',
+  'ptvMessage',
+  'audioMessage',
+  'stickerMessage',
+];
 
 // Compatibility path for an unchanged ordinary media message whose receiver row
 // was written by the stock cached-media importer (history) and stamped with the

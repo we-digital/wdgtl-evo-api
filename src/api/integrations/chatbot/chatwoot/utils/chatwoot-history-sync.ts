@@ -120,6 +120,7 @@ const recoveryText = (messageType: string, raw: Record<string, any> | null) => {
       imageMessage: 'image',
       documentMessage: 'document',
       videoMessage: 'video',
+      ptvMessage: 'video',
       audioMessage: 'audio',
       stickerMessage: 'sticker',
     };

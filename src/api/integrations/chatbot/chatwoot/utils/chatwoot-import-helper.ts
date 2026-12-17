@@ -1547,7 +1547,7 @@ class ChatwootImport {
       documentMessage: msg.message.documentMessage,
       documentWithCaptionMessage: msg.message.documentWithCaptionMessage?.message?.documentMessage,
       imageMessage: msg.message.imageMessage,
-      videoMessage: msg.message.videoMessage,
+      videoMessage: msg.message.videoMessage ?? msg.message.ptvMessage,
       audioMessage: msg.message.audioMessage,
       stickerMessage: msg.message.stickerMessage,
       templateMessage: msg.message.templateMessage?.hydratedTemplate?.hydratedContentText,
