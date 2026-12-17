@@ -1568,3 +1568,16 @@ example undecryptable ones) still covers everything up to the time of the read, 
 old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
+
+## 2026-12-17 — A message stored after Chatwoot's answer still gets its Chatwoot ids
+
+The native rows of one chat are stored one after another, and each waits for the file
+of the one before. In a burst of documents Chatwoot's answer comes first. It used to
+find no row, the delivery was confirmed anyway, and the message stayed without Chatwoot
+ids: a later delete in WhatsApp was not shown in Chatwoot, and a phone read of it named
+an older message.
+
+Two looks close the gap (`chatwoot-bus-native-link.ts`): the row looks for a confirmed
+delivery right after it is stored, and the answer looks for the row again after it
+confirmed, if it found none before. Both are needed. One primary-key read per stored
+message.
