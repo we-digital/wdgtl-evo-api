@@ -1568,3 +1568,9 @@ example undecryptable ones) still covers everything up to the time of the read, 
 old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
+
+## Linking a number
+
+Codes change at Baileys' own pace: 60 s for the first, 20 s for each later one. While a number is not linked, every step
+is logged as `whatsapp_pairing` (what WhatsApp sent, a new code shown, linked, closed and why): names and error numbers
+only, never a code, key or phone. A linked number logs only a refused login.
