@@ -245,9 +245,11 @@ import {
   ChatwootOutboundOrigin,
   ChatwootOutboundPhase,
   ChatwootOutboundQueue,
+  chatwootSendWithinMs,
   chatwootSharedContact,
   chatwootWebhookMessageCreatedAt,
   MIN_CHATWOOT_OUTBOUND_ALBUM_ITEMS,
+  outboundFailureClass,
   StoredChatwootOutboundOperation,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-outbound-queue';
 import {
@@ -4732,7 +4734,7 @@ export class ChatwootService {
       origin.accountId,
       origin.conversationId,
       origin.messageId,
-      operation.lastErrorClass,
+      outboundFailureClass(operation),
     );
     const viaBus: any = await this.awaitCancelable(
       (this.patchChatwootMessageViaBus?.(context.provider, failure) ?? Promise.resolve(undefined)) as any,
@@ -4842,6 +4844,7 @@ export class ChatwootService {
         deliveryId: admission.deliveryId,
         receivedAt,
         messageCreatedAt,
+        sendWithinMs: chatwootSendWithinMs(body?.send_within_seconds),
         maxBacklog: this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_MAX_BACKLOG,
         maxOldestAgeMs: this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_MAX_OLDEST_AGE_MS,
       },
