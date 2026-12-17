@@ -8,8 +8,12 @@ import {
 export const WHATSAPP_RECIPIENT_NOT_FOUND = 'WhatsappRecipientNotFound';
 // The send event reached EVO without the ids it needs (e.g. no conversation id).
 export const BUS_OUTBOUND_INVALID = 'ChatwootBusOutboundInvalid';
+// The message waited longer than Chatwoot allows (a number that stayed disconnected); it never reached WhatsApp.
+export const CHATWOOT_OUTBOUND_EXPIRED = 'OutboundExpired';
 const DELIVERY_FAILURE_REASONS: Record<string, string> = {
   [WHATSAPP_RECIPIENT_NOT_FOUND]: 'This number is not on WhatsApp',
+  // A code, not a sentence: Chatwoot shows it in the reader's language and offers Retry for it.
+  [CHATWOOT_OUTBOUND_EXPIRED]: 'number_disconnected_24h',
   [BUS_OUTBOUND_INVALID]: 'Not sent. Please send the message again.',
 };
 

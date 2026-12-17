@@ -582,6 +582,13 @@ tests/persist-native-forward-message.test.ts`,
   text, media, multipart, duplicate webhook, callback retry, pre-send failure,
   process restart and deliberate ambiguous reconciliation before promotion.
 
+A queued message waits for a disconnected number without a time limit, unless
+Chatwoot's webhook carries `send_within_seconds` (1 to 604800, top level). Then it
+is failed with the external error `number_disconnected_24h` once that time has passed
+since `created_at`, connected or not, and never leaves later. Chatwoot decides which
+messages carry it. A Retry of a message that never reached WhatsApp starts the time
+again. `CHATWOOT_OUTBOUND_EXPIRY_POSTGRES_TEST=1` runs the Postgres tests of it.
+
 ## Upstream maintenance
 
 Keep upstream Git history and reapply the fork as ordinary reviewable commits.
