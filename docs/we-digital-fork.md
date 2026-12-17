@@ -582,6 +582,13 @@ tests/persist-native-forward-message.test.ts`,
   text, media, multipart, duplicate webhook, callback retry, pre-send failure,
   process restart and deliberate ambiguous reconciliation before promotion.
 
+A queued message waits for a disconnected number without a time limit, unless
+Chatwoot's webhook carries `send_within_seconds` (1 to 604800, top level). Then it
+is failed with the external error `number_disconnected_24h` once that time has passed
+since `created_at`, connected or not, and never leaves later. Chatwoot decides which
+messages carry it. A Retry of a message that never reached WhatsApp starts the time
+again. `CHATWOOT_OUTBOUND_EXPIRY_POSTGRES_TEST=1` runs the Postgres tests of it.
+
 ## Upstream maintenance
 
 Keep upstream Git history and reapply the fork as ordinary reviewable commits.
@@ -594,6 +601,12 @@ quality jobs as part of conflict resolution.
 
 - EVO includes `X-Chatwoot-Native-Bridge-Token` from `CHATWOOT_NATIVE_BRIDGE_TOKEN` on its authenticated Chatwoot client. Chatwoot requires this second credential before accepting `skip_native`, channel reaction actors, or other bridge-only parameters.
 - Native-forward ambiguity and archive-key acceptance are shared production helpers imported directly by unit tests; tests must not duplicate these conditions.
+
+## Linking a number
+
+Codes change at Baileys' own pace: 60 s for the first, 20 s for each later one. While a number is not linked, every step
+is logged as `whatsapp_pairing` (what WhatsApp sent, a new code shown, linked, closed and why): names and error numbers
+only, never a code, key or phone. A linked number logs only a refused login.
 
 ## Local development lab and existing inbox binding
 
@@ -1538,6 +1551,19 @@ A loaded non-Baileys channel opts out. The legacy synchronous path
 (`CHATWOOT_OUTBOUND_ASYNC_ENABLED=false`) still sends one message per
 attachment. Removal: turn the flag off, drain retained album rows, then drop
 the album planning block and the `payload.album` send branch.
+
+## 2026-12-17 — A message stored after Chatwoot's answer still gets its Chatwoot ids
+
+The native rows of one chat are stored one after another, and each waits for the file
+of the one before. In a burst of documents Chatwoot's answer comes first. It used to
+find no row, the delivery was confirmed anyway, and the message stayed without Chatwoot
+ids: a later delete in WhatsApp was not shown in Chatwoot, and a phone read of it named
+an older message.
+
+Two looks close the gap (`chatwoot-bus-native-link.ts`): the row looks for a confirmed
+delivery right after it is stored, and the answer looks for the row again after it
+confirmed, if it found none before. Both are needed. One primary-key read per stored
+message.
 
 ## 2026-12-16 — A phone read covers the messages it names
 

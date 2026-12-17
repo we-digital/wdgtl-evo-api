@@ -56,11 +56,15 @@ export async function reconcileHistoryMessageBinding(
   const key = source.key as { id: string; fromMe: boolean; remoteJid: string };
   // An absent alternative may be recovered only from exact same-instance native
   // key pairs. Keep the source key untouched and fence the evidence under lock.
+  // One row (the oldest) per phone form the chat was ever stored with: a busy chat has thousands of rows that all
+  // name the same phone, and counting rows refused them as ambiguous. A second phone still shows up and is refused.
   const readAliasEvidence = (reader: PrismaClient | Prisma.TransactionClient, locked: boolean) =>
     reader.$queryRaw<Array<Pick<Message, 'id' | 'instanceId' | 'key' | 'messageTimestamp'>>>(Prisma.sql`
-      SELECT id,"instanceId",key,"messageTimestamp" FROM "Message"
-      WHERE "instanceId"=${source.instanceId} AND key->>'remoteJid'=${key.remoteJid}
-        AND key->>'remoteJidAlt' ~ '^[0-9]+(:[0-9]+)?@s[.]whatsapp[.]net$'
+      SELECT id,"instanceId",key,"messageTimestamp" FROM "Message" WHERE id IN (
+        SELECT min(id) FROM "Message"
+        WHERE "instanceId"=${source.instanceId} AND key->>'remoteJid'=${key.remoteJid}
+          AND key->>'remoteJidAlt' ~ '^[0-9]+(:[0-9]+)?@s[.]whatsapp[.]net$'
+        GROUP BY key->>'remoteJidAlt')
       ORDER BY id LIMIT 65 ${locked ? Prisma.sql`FOR SHARE` : Prisma.empty}`);
   let aliasEvidence: Array<Pick<Message, 'id' | 'instanceId' | 'key' | 'messageTimestamp'>> | undefined;
   if (key.remoteJid.endsWith('@lid') && peers.length === 1 && typeof prisma.$queryRaw === 'function') {

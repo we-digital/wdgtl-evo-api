@@ -1,3 +1,4 @@
+import { CHATWOOT_OUTBOUND_EXPIRED } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-delivery-status';
 import {
   ChatwootOutboundAdmission,
   ChatwootOutboundBacklog,
@@ -11,6 +12,7 @@ import {
   StoredChatwootOutboundOperation,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-outbound-queue';
 import { PrismaRepository } from '@api/repository/repository.service';
+import { Prisma } from '@prisma/client';
 
 const ACTIVE_STATES: ChatwootOutboundState[] = [
   'pending',
@@ -103,7 +105,12 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
           status: 503,
         });
       }
-      if (backlog.oldestAt && admission.receivedAt.getTime() - backlog.oldestAt.getTime() > admission.maxOldestAgeMs) {
+      // A message with its own time limit can't pile up, so it waits here in its order and not in the bus.
+      if (
+        admission.sendWithinMs === undefined &&
+        backlog.oldestAt &&
+        admission.receivedAt.getTime() - backlog.oldestAt.getTime() > admission.maxOldestAgeMs
+      ) {
         throw Object.assign(new Error('Chatwoot outbound backlog is too old'), {
           name: 'ChatwootOutboundBacklogTooOld',
           status: 503,
@@ -193,6 +200,7 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
               leaseOwner: null,
               leaseExpiresAt: null,
               lastErrorClass: null,
+              result: Prisma.DbNull,
               laneSequence: lane.nextSequence,
               webhookReceivedAt: admission.receivedAt,
               claimedAt: null,
@@ -201,6 +209,18 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
               completedAt: null,
             },
           });
+          // Retry was pressed now, so its time limit starts again.
+          if (admission.sendWithinMs !== undefined)
+            for (const operation of existing)
+              await transaction.chatwootOutboundOperation.update({
+                where: { id: operation.id },
+                data: {
+                  payload: {
+                    ...(operation.payload as any),
+                    sendBefore: admission.receivedAt.getTime() + admission.sendWithinMs,
+                  },
+                },
+              });
           return { recovered: false, rejection: null };
         }
         // Retry of a message that may already have reached WhatsApp: do not
@@ -222,6 +242,11 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
         }
         return { recovered: true, rejection: null };
       }
+      // Counted from the press of Send, not from the arrival here.
+      const sendBefore =
+        admission.sendWithinMs === undefined
+          ? undefined
+          : (admission.messageCreatedAt ?? admission.receivedAt).getTime() + admission.sendWithinMs;
       await transaction.chatwootOutboundWebhookDelivery.create({
         data: {
           deliveryId: admission.deliveryId,
@@ -248,7 +273,7 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
               partIndex: part.partIndex,
               partCount: part.partCount,
               plannedWhatsappMessageId: part.plannedWhatsappMessageId,
-              payload: part.payload as any,
+              payload: { ...part.payload, ...(sendBefore === undefined ? {} : { sendBefore }) } as any,
               webhookReceivedAt: admission.receivedAt,
               messageCreatedAt: admission.messageCreatedAt,
             },
@@ -364,6 +389,19 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
           leaseExpiresAt: { lte: now },
         },
         data: { leaseOwner: null, leaseExpiresAt: null, nextAttemptAt: now },
+      }),
+      // Waited longer than Chatwoot allows: fail it wherever it stands in its
+      // chat, connected or not, so the person sees it without a reconnect.
+      this.repository.chatwootOutboundOperation.updateMany({
+        where: { state: 'pending', payload: { path: ['sendBefore'], lte: now.getTime() } },
+        data: {
+          state: 'failure_callback_pending',
+          nextAttemptAt: now,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          lastErrorClass: CHATWOOT_OUTBOUND_EXPIRED,
+          result: { failure: CHATWOOT_OUTBOUND_EXPIRED },
+        },
       }),
     ]);
   }
@@ -566,6 +604,7 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
           leaseOwner: null,
           leaseExpiresAt: null,
           lastErrorClass,
+          result: { failure: lastErrorClass },
         },
       });
       if (owned.count !== 1) throw new Error('OutboundLeaseLost');
@@ -583,6 +622,7 @@ export class ChatwootOutboundPrismaStore implements ChatwootOutboundStore {
           leaseOwner: null,
           leaseExpiresAt: null,
           lastErrorClass,
+          result: { failure: lastErrorClass },
         },
       });
     });

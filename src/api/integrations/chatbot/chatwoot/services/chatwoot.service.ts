@@ -31,6 +31,7 @@ import {
   reusableWhatsappUrl,
   whatsappPictureId,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-avatar-sync';
+import { linkBusNativeRows } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-bus-native-link';
 import { classifyCachedHistoryRecord } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-cached-history-record';
 import {
   CACHED_MEDIA_FILE_LIMIT,
@@ -179,6 +180,8 @@ import {
   ChatwootInboundQueue,
   InboundDelivery,
   inboundDeliveryId,
+  inboundLedgerHash,
+  inboundLedgerPayloadIntact,
   inboundPayloadHash,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 import {
@@ -242,9 +245,11 @@ import {
   ChatwootOutboundOrigin,
   ChatwootOutboundPhase,
   ChatwootOutboundQueue,
+  chatwootSendWithinMs,
   chatwootSharedContact,
   chatwootWebhookMessageCreatedAt,
   MIN_CHATWOOT_OUTBOUND_ALBUM_ITEMS,
+  outboundFailureClass,
   StoredChatwootOutboundOperation,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-outbound-queue';
 import {
@@ -4729,7 +4734,7 @@ export class ChatwootService {
       origin.accountId,
       origin.conversationId,
       origin.messageId,
-      operation.lastErrorClass,
+      outboundFailureClass(operation),
     );
     const viaBus: any = await this.awaitCancelable(
       (this.patchChatwootMessageViaBus?.(context.provider, failure) ?? Promise.resolve(undefined)) as any,
@@ -4839,6 +4844,7 @@ export class ChatwootService {
         deliveryId: admission.deliveryId,
         receivedAt,
         messageCreatedAt,
+        sendWithinMs: chatwootSendWithinMs(body?.send_within_seconds),
         maxBacklog: this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_MAX_BACKLOG,
         maxOldestAgeMs: this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_MAX_OLDEST_AGE_MS,
       },
@@ -6205,6 +6211,7 @@ export class ChatwootService {
       'audioMessage',
       'videoMessage',
       'stickerMessage',
+      'ptvMessage', // a round video
       'viewOnceMessageV2',
     ];
 
@@ -6827,7 +6834,7 @@ export class ChatwootService {
       sourceId: 'WAID:' + body.key.id,
       fromMe: body.key.fromMe,
       payload,
-      payloadHash: inboundPayloadHash(payload, true),
+      payloadHash: inboundLedgerHash(payload),
       state,
       attempts: 0,
       nextAttemptAt: now,
@@ -6988,7 +6995,7 @@ export class ChatwootService {
       throw new Error('InboundRouteNotReady');
     if (
       inboundDeliveryId(item.instanceId, item.payload) !== item.id ||
-      inboundPayloadHash(item.payload) !== item.payloadHash
+      !inboundLedgerPayloadIntact(item.payload, item.payloadHash)
     )
       throw new Error('InboundStoredSourceChanged');
     if (isInboundTransportOnly(item.payload)) throw new Error('InboundTransportOnly');
@@ -7122,7 +7129,7 @@ export class ChatwootService {
       throw new Error('InboundRouteNotReady');
     if (
       inboundDeliveryId(item.instanceId, item.payload) !== item.id ||
-      inboundPayloadHash(item.payload) !== item.payloadHash
+      !inboundLedgerPayloadIntact(item.payload, item.payloadHash)
     )
       throw new Error('InboundStoredSourceChanged');
     if (isInboundTransportOnly(item.payload)) throw new Error('InboundTransportOnly');
@@ -7847,36 +7854,15 @@ export class ChatwootService {
       );
       return;
     }
-    const keyId = row.sourceId.slice(5);
-    const natives = await this.prismaRepository.message.findMany({
-      where: {
-        instanceId: row.instanceId,
-        AND: [
-          { key: { path: ['id'], equals: keyId } },
-          { key: { path: ['remoteJid'], equals: row.peer } },
-          { key: { path: ['fromMe'], equals: row.fromMe } },
-        ],
-      },
-      select: { id: true, chatwootMessageId: true },
-      take: 8,
-    });
-    for (const native of natives) {
-      if (native.chatwootMessageId !== null && native.chatwootMessageId !== ack.id) continue;
-      await this.prismaRepository.message.updateMany({
-        where: { id: native.id, OR: [{ chatwootMessageId: null }, { chatwootMessageId: ack.id }] },
-        data: {
-          chatwootMessageId: ack.id,
-          chatwootInboxId: ack.inbox_id,
-          chatwootConversationId: ack.conversation_id,
-          chatwootContactInboxSourceId: ack.contact_inbox_source_id,
-        },
-      });
-    }
+    const found = await linkBusNativeRows(this.prismaRepository, row, ack);
     const confirmed = await this.inboundStore.confirmPublished(row.id, {
       ...ack,
       receiver_path: 'bus',
       outcome: outcome.outcome,
     } as any);
+    // The native row can be stored between the look above and the confirmation; one
+    // stored after it links itself (linkStoredRowToConfirmedDelivery).
+    if (!found) await linkBusNativeRows(this.prismaRepository, row, ack);
     if (!confirmed) return;
     const done = Date.now();
     const provider = Number((row.payload as any)?.messageTimestamp) * 1000;

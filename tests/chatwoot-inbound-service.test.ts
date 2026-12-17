@@ -36,7 +36,7 @@ import {
 import {
   ChatwootInboundQueue,
   inboundDeliveryId,
-  inboundPayloadHash,
+  inboundLedgerHash, inboundLedgerPayloadIntact, inboundPayloadHash,
   inboundProviderFingerprint,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 
@@ -119,6 +119,8 @@ function literalService() {
     legacyWhatsappGroupContent,
     classifyCachedHistoryRecord,
     inboundPayloadHash,
+    inboundLedgerHash,
+    inboundLedgerPayloadIntact,
     inboundDeliveryId,
     inboundHistoryDocumentProjection,
     inboundNativeSnapshot,
@@ -321,6 +323,56 @@ test('literal delivery reads scoped aliases before POST then fresh native versio
   assert.equal(f.updates[0].where.key.equals.remoteJid, f.item.peer);
   assert.equal(f.updates[0].data.chatwootInboxId, 42);
   assert.equal(f.updates[0].data.chatwootContactInboxSourceId, 'source-ci');
+});
+
+// The group message of 2026-12-09: a plain text that quotes a location. The database gave the
+// longitude back with a few changed last bits. Made-up coordinates, real shape.
+function nudge(value: number, steps: number) {
+  const float = new Float64Array([value]);
+  new BigInt64Array(float.buffer)[0] += BigInt(steps);
+  return float[0];
+}
+const quotedLocation = (degreesLatitude: number, degreesLongitude: number) => ({
+  stanzaId: 'QUOTED',
+  participant: '10000000001@s.whatsapp.net',
+  quotedMessage: { locationMessage: { degreesLatitude, degreesLongitude, name: 'Synthetic place', jpegThumbnail: '/9j/4AAQ' } },
+});
+const LAT = -1.2345678901234567,
+  LON = 101.23456789012345;
+
+for (const [name, stored] of [
+  ['unchanged', [LAT, LON]],
+  ['longitude three steps lower', [LAT, nudge(LON, -3)]],
+  ['both changed', [nudge(LAT, 4), nudge(LON, -4)]],
+] as [string, [number, number]][]) {
+  test(`a message that quotes a location is delivered when the database returns the coordinates: ${name}`, async () => {
+    const f = fixture();
+    f.native.contextInfo = quotedLocation(LAT, LON);
+    const record = f.service.inboundRecord({ instanceId: 'one', instanceName: 'one' }, f.provider, f.native, 'pending');
+    f.native.contextInfo = quotedLocation(...stored);
+    Object.assign(f.item, { payload: structuredClone(f.native), payloadHash: record.payloadHash });
+    assert.equal((await f.service.deliverQueuedInbound(f.item)).id, 9);
+    assert.equal(f.creates, 1);
+  });
+}
+
+test('a stored copy that really changed is still refused, and an older exact hash stays valid', async () => {
+  const f = fixture();
+  f.native.contextInfo = quotedLocation(LAT, LON);
+  const { payloadHash } = f.service.inboundRecord({ instanceId: 'one', instanceName: 'one' }, f.provider, f.native, 'pending');
+  for (const change of [
+    (body: any) => (body.message.conversation = 'other text'),
+    (body: any) => (body.contextInfo.quotedMessage.locationMessage.degreesLongitude += 0.00001), // about a metre
+    (body: any) => (body.contextInfo.quotedMessage.locationMessage.name = 'Other place'),
+  ]) {
+    const payload = structuredClone(f.native);
+    change(payload);
+    Object.assign(f.item, { payload, payloadHash });
+    await assert.rejects(f.service.deliverQueuedInbound(f.item), /InboundStoredSourceChanged/);
+  }
+  assert.equal(f.creates, 0);
+  Object.assign(f.item, { payload: structuredClone(f.native), payloadHash: inboundPayloadHash(f.native) });
+  assert.equal((await f.service.deliverQueuedInbound(f.item)).id, 9);
 });
 
 test('historical delivery uses verified v2 importer while offline, never live callbacks, and requires native readback', async () => {

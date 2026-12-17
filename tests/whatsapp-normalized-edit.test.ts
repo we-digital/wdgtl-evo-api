@@ -10,6 +10,7 @@ import ts from 'typescript';
 
 import * as editHelpers from '../src/api/integrations/channel/whatsapp/normalized-whatsapp-edit';
 import * as timestampHelpers from '../src/api/integrations/channel/whatsapp/whatsapp-edit-restrictions';
+import { EventStepQueue, eventStepStallMs } from '../src/api/integrations/channel/whatsapp/whatsapp-event-queue';
 
 // Exercise the literal class-field callback and private method, without opening a socket.
 const file = fs.readFileSync('src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts', 'utf8');
@@ -34,9 +35,20 @@ const code = ts.transpileModule(
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   },
 ).outputText;
+// The handler doesn't wait for its queue, the test does.
+let queued: Promise<unknown> = Promise.resolve();
+class WatchedQueue extends EventStepQueue {
+  push(...args: Parameters<EventStepQueue['push']>) {
+    const done = super.push(...args);
+    queued = done;
+    return done;
+  }
+}
 const bindings = {
   ...editHelpers,
   ...timestampHelpers,
+  EventStepQueue: WatchedQueue,
+  eventStepStallMs,
   Prisma,
   createHash,
   isDeepStrictEqual,
@@ -170,7 +182,7 @@ function harness(fromMe = false, original: Record<string, any> = { conversation:
           { key, update: { message: { editedMessage: { message: body } }, messageTimestamp: timestamp } },
         ],
       });
-      await context.eventProcessingQueue;
+      await queued;
     },
     disableChatwoot: () => {
       context.localChatwoot.enabled = false;

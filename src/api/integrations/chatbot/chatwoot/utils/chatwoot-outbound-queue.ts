@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 import {
+  CHATWOOT_OUTBOUND_EXPIRED,
   ChatwootProviderDeliveryPart,
   WHATSAPP_RECIPIENT_NOT_FOUND,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-delivery-status';
@@ -68,6 +69,8 @@ export interface ChatwootOutboundPayload {
    * customer gets a WhatsApp contact card; `text` stays the readable fallback.
    */
   sharedContact?: ChatwootOutboundSharedContact;
+  /** Epoch ms after which the message may no longer leave (Chatwoot's `send_within_seconds`); absent = waits without limit. */
+  sendBefore?: number;
   origin: ChatwootOutboundOrigin;
 }
 
@@ -148,6 +151,8 @@ export interface ChatwootOutboundAdmission {
   deliveryId: string;
   receivedAt: Date;
   messageCreatedAt?: Date;
+  /** Chatwoot's limit for a reply a person typed; absent for every other message. */
+  sendWithinMs?: number;
   maxBacklog: number;
   maxOldestAgeMs: number;
 }
@@ -573,6 +578,22 @@ export function chatwootWebhookMessageCreatedAt(value: unknown, receivedAt: Date
   if (!Number.isFinite(ms) || ms <= 0 || ms > receivedAt.getTime() + 60_000) return undefined;
   return new Date(ms);
 }
+
+const MAX_SEND_WITHIN_SECONDS = 7 * 24 * 60 * 60;
+
+/** `send_within_seconds` of Chatwoot's webhook. Anything but a sane whole number means no limit, as before. */
+export function chatwootSendWithinMs(value: unknown): number | undefined {
+  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= MAX_SEND_WITHIN_SECONDS
+    ? (value as number) * 1_000
+    : undefined;
+}
+
+/** Why the message failed. `lastErrorClass` may already name a failed report to Chatwoot instead. */
+export const outboundFailureClass = (operation: { result?: unknown; lastErrorClass?: string | null }) =>
+  (operation.result as { failure?: string } | null | undefined)?.failure ?? operation.lastErrorClass;
+
+export const isOutboundExpired = (operation: { payload: ChatwootOutboundPayload }, now: Date): boolean =>
+  operation.payload.sendBefore !== undefined && operation.payload.sendBefore <= now.getTime();
 
 export const outboundRetryDelayMs = (attempt: number): number =>
   Math.min(300_000, 5_000 * 2 ** Math.max(0, Math.min(attempt - 1, 6)));
@@ -1078,6 +1099,12 @@ export class ChatwootOutboundQueue {
               throw error;
             }
             transportStartedAt = new Date();
+            // The recovery pass fails expired messages about once a second; this is the exact limit.
+            if (isOutboundExpired(operation, transportStartedAt)) {
+              const error = new Error('Outbound message waited too long');
+              error.name = CHATWOOT_OUTBOUND_EXPIRED;
+              throw error;
+            }
             const sendStarted = await this.store.markSending(
               operation.id,
               this.workerId,
@@ -1140,8 +1167,8 @@ export class ChatwootOutboundQueue {
         );
       } else if (isWhatsappRecipientMissing(error)) {
         await this.failRecipientMissing(operation);
-      } else if (classified === CHATWOOT_OUTBOUND_ALBUM_NOT_NEEDED) {
-        // Nothing was sent; the media go out as single messages.
+      } else if (classified === CHATWOOT_OUTBOUND_ALBUM_NOT_NEEDED || classified === CHATWOOT_OUTBOUND_EXPIRED) {
+        // Nothing was sent: an album's media go out as single messages, an expired message not at all.
         await this.store.markFailureCallbackPending(operation, this.workerId, classified, new Date());
         this.wake();
       } else if (this.waitsForWhatsapp(operation, error)) {
@@ -1395,6 +1422,7 @@ export class ChatwootOutboundQueue {
     const now = new Date();
     this.handler.observe?.('chatwoot_outbound_completed', {
       outcome,
+      ...(outcome === 'success' ? {} : { failure: outboundFailureClass(operation) }),
       messageToReceiptMs: this.duration(operation.messageCreatedAt, operation.webhookReceivedAt),
       receiptToCommitMs: this.duration(operation.webhookReceivedAt, operation.createdAt),
       sentToCallbackMs: this.duration(operation.sentAt, now),

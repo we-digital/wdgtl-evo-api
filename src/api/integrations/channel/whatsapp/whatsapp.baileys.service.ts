@@ -71,6 +71,7 @@ import {
   classifyProfilePictureError,
   reusableWhatsappUrl,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-avatar-sync';
+import { linkStoredRowToConfirmedDelivery } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-bus-native-link';
 import {
   assertWhatsappMentionParticipants,
   normalizeWhatsappJid,
@@ -220,6 +221,7 @@ import {
   projectNativeWhatsappEdit,
   qualifyNativeWhatsappEditKey,
 } from './normalized-whatsapp-edit';
+import { PairingLog } from './pairing-log';
 import { persistNativeForwardMessage } from './persist-native-forward-message';
 import { RecentOutboundMessages } from './recent-outbound-messages';
 import { SendRecipientCache } from './send-recipient-cache';
@@ -1133,7 +1135,8 @@ export class BaileysStartupService extends ChannelStartupService {
       fireInitQueries: true,
       connectTimeoutMs: 30_000,
       keepAliveIntervalMs: 30_000,
-      qrTimeout: 45_000,
+      // Codes change at Baileys' own pace, 60 s for the first and 20 s for each later one. With
+      // 45 s each, later codes may have expired before they were shown (f-canggu-615, 2026-12-17).
       emitOwnEvents: false,
       shouldIgnoreJid: (jid) => {
         if (this.historySyncFullRequestedForSocket && isJidGroup(jid)) {
@@ -1177,6 +1180,9 @@ export class BaileysStartupService extends ChannelStartupService {
     this.clientGeneration++;
     const clientGeneration = this.clientGeneration;
     this.client = makeWASocket(socketConfig);
+    const pairing = new PairingLog(Boolean(this.instance.authState.state.creds.me), (line) => this.logger.info(line));
+    this.client.ws.on('frame', (frame) => pairing.inbound(frame));
+    this.client.ev.on('connection.update', (update) => pairing.update(update));
     if (this.stanzaTraceEnabled()) {
       const trace = this.stanzaTrace();
       this.client.ws.on('frame', (frame) => trace.inbound(frame));
@@ -2030,6 +2036,22 @@ export class BaileysStartupService extends ChannelStartupService {
                 const { pollUpdates, ...messageData } = messageRaw;
                 const msg = await this.prismaRepository.message.create({ data: messageData });
                 nativeRowId = msg.id;
+                if (chatwootDelivery && !msg.chatwootMessageId) {
+                  // Chatwoot may have answered while this row waited for its chat.
+                  const ids = await linkStoredRowToConfirmedDelivery(this.prismaRepository, this.instanceId, msg).catch(
+                    (error): null => {
+                      this.logger.error(
+                        JSON.stringify({
+                          event: 'chatwoot_late_native_link_failed',
+                          instanceId: this.instanceId,
+                          errorClass: error?.name || 'Error',
+                        }),
+                      );
+                      return null;
+                    },
+                  );
+                  if (ids) Object.assign(msg, ids);
+                }
                 if (lane.timedOut) {
                   // Late task: the media and unread work below is what lagged; the row is in.
                   this.logger.warn(

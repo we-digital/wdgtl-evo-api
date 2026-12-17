@@ -177,6 +177,28 @@ export function inboundPayloadHash(body: InboundPayload, plain = false): string 
     .update(JSON.stringify(stable(plain ? source : JSON.parse(JSON.stringify(source)))))
     .digest('hex');
 }
+
+// The database gives a number with many digits (the coordinates of a location) back
+// with a few changed last bits, so its exact text proves nothing about the source.
+// Nine digits are about a tenth of a metre. A body without such numbers keeps its hash.
+const roundedNumbers = (value: any): any =>
+  Array.isArray(value)
+    ? value.map(roundedNumbers)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, roundedNumbers(item)]))
+      : typeof value === 'number' && !Number.isSafeInteger(value)
+        ? Number(value.toPrecision(9))
+        : value;
+
+/** Hash of a frozen ledger payload (plain JSON). It survives the round trip through the database. */
+export function inboundLedgerHash(payload: InboundPayload): string {
+  return inboundPayloadHash(roundedNumbers(payload), true);
+}
+
+/** Is the stored payload still the one that was hashed? Also takes the exact hash of older rows. */
+export function inboundLedgerPayloadIntact(payload: InboundPayload, payloadHash: string): boolean {
+  return inboundLedgerHash(payload) === payloadHash || inboundPayloadHash(payload, true) === payloadHash;
+}
 // Binds a ledger row to the exact Chatwoot provider configuration it was admitted under.
 // Must stay identical to ChatwootService.inboundProviderFingerprint (pinned by a test).
 export function inboundProviderFingerprint(provider: {
