@@ -38,9 +38,17 @@ export const DAILY_COMPARE = {
   idsPerQuery: 200,
   partRows: 20_000,
   maxItems: 30,
+  maxRows: 150_000, // of the whole run, they are held in memory
+  maxMissingInAll: 50, // above this, on all numbers together, something general is wrong
+  maxWaiting: 2_000,
+  waitingMs: 8 * 24 * HOUR, // the live lane gives up after 7 days
   confirmMs: 5 * 60_000,
 } as const;
 
+export interface CompareState {
+  until: number; // arrival time up to which the last complete run looked
+  waiting: string[]; // messages that were still on their way then: looked at again
+}
 export interface CompareIndexRow {
   id: string;
   instanceId: string;
@@ -54,12 +62,13 @@ export interface DailyCompareDeps {
   now(): number;
   sleep(ms: number): Promise<void>;
   mode(): Promise<DailyCompareMode>;
-  checkpoint(): Promise<number | null>; // arrival time up to which the last complete run looked
-  saveCheckpoint(until: number): Promise<void>;
+  state(): Promise<CompareState | null>;
+  saveState(state: CompareState): Promise<void>;
   busy(): Promise<boolean>;
   routes(): Promise<NativeGapRoute[]>;
   /** Light rows by arrival: no message contents. */
   index(from: number, until: number, limit: number): Promise<CompareIndexRow[]>;
+  indexOf(ids: string[]): Promise<CompareIndexRow[]>;
   bodies(ids: string[]): Promise<NativeGapRow[]>;
   ledger(ids: string[]): Promise<RecoveryRow[]>;
   waitingHistory(instanceId: string): Promise<number>;
@@ -84,6 +93,22 @@ interface Item {
   reason: string;
 }
 class Stop extends Error {}
+/** What the comparison of one number found; nothing is written yet. */
+interface Plan {
+  route: NativeGapRoute;
+  inboxId: number | null;
+  checked: number;
+  old: number;
+  notShown: number;
+  onlyLinkMissing: number;
+  waiting: string[];
+  missing: Found[];
+  unusual: Item[];
+  gaps: NativeGapCandidate[];
+  retries: RecoveryRow[];
+  held: string | null;
+  handedOver: string[];
+}
 
 const keyOk = (key: any) =>
   typeof key?.id === 'string' && typeof key?.remoteJid === 'string' && typeof key?.fromMe === 'boolean';
@@ -101,6 +126,7 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
   // One read at a time, with a pause; gives way while the database is busy.
   const ask = async <R>(read: () => Promise<R>): Promise<R> => {
     for (;;) {
+      await mode();
       if (deps.now() - started > limits.maxRunMs) throw new Stop('time_limit');
       if (!(await deps.busy())) break;
       await deps.sleep(limits.busyPauseMs);
@@ -119,39 +145,50 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
     return out;
   };
 
+  const plans: Plan[] = [];
   const totals = { numbers: 0, checked: 0, missing: 0, handedOver: 0, putBack: 0, unusual: 0 };
-  const handed: { id: string; number: string }[] = [];
   let stopped: string | null = null;
+  let complete = false;
+  let dropped = 0; // waiting, but too many to look at again
   try {
-    await mode();
-    const last = await deps.checkpoint();
-    const since = Math.max(until - limits.catchUpMs, last === null ? until - limits.windowMs : Math.min(last, until));
+    const last = await deps.state();
+    const since = Math.max(
+      until - limits.catchUpMs,
+      last === null ? until - limits.windowMs : Math.min(last.until, until),
+    );
+    const carried = new Set(last?.waiting ?? []);
     const byInstance = new Map<string, CompareIndexRow[]>();
-    for (let from = since; from < until; from += limits.partMs) {
-      const rows = await ask(() => deps.index(from, Math.min(from + limits.partMs, until), limits.partRows));
-      if (rows.length >= limits.partRows) throw new Stop('too_many_messages');
+    const seen = new Set<string>();
+    const add = (rows: CompareIndexRow[]) => {
       for (const row of rows) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
         const list = byInstance.get(row.instanceId);
         if (list) list.push(row);
         else byInstance.set(row.instanceId, [row]);
       }
+      if (seen.size > limits.maxRows) throw new Stop('too_many_messages');
+    };
+    for (let from = since; from < until; from += limits.partMs) {
+      const rows = await ask(() => deps.index(from, Math.min(from + limits.partMs, until), limits.partRows));
+      if (rows.length >= limits.partRows) throw new Stop('too_many_messages');
+      add(rows);
     }
+    add(await slices([...carried], (part) => deps.indexOf(part)));
     const routes = (await ask(() => deps.routes())).filter(
       ({ provider }) => provider.enabled && provider.importMessages,
     );
-    for (const route of routes) {
-      const current = await mode();
-      const rows = byInstance.get(route.instanceId) ?? [];
-      const result = await compareNumber(deps, limits, route, rows, since, current, ask, slices);
-      totals.numbers++;
-      totals.checked += result.checked;
-      totals.missing += result.missing;
-      totals.handedOver += result.handedOver.length;
-      totals.unusual += result.unusual;
-      handed.push(...result.handedOver.map((id) => ({ id, number: route.instanceName })));
-    }
-    if (handed.length) totals.putBack = await confirmHandedOver(deps, limits, handed);
-    await deps.saveCheckpoint(until);
+    for (const route of routes)
+      plans.push(
+        await compareNumber(deps, limits, route, byInstance.get(route.instanceId) ?? [], since, carried, ask, slices),
+      );
+
+    // Only now, with all numbers compared, is it clear whether something general is wrong.
+    const toWrite = (plan: Plan) => (plan.held ? 0 : plan.gaps.length + plan.retries.length);
+    if (plans.reduce((sum, plan) => sum + toWrite(plan), 0) > limits.maxMissingInAll)
+      for (const plan of plans) if (toWrite(plan)) plan.held = 'too_many_in_all';
+    for (const plan of plans) if (toWrite(plan) && (await mode()) === 'repair') await handOver(deps, plan);
+    complete = true;
   } catch (error) {
     if (!(error instanceof Stop)) {
       deps.report('chatwoot_daily_compare_failed', { errorClass: (error as Error)?.name || 'Error', queries });
@@ -159,8 +196,63 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
     }
     stopped = error.message;
   }
-  deps.report('chatwoot_daily_compare_done', { ...totals, stopped, queries, ms: deps.now() - started });
+
+  // The chat numbers are a help for the reader: when the time is over, the report goes out without them.
+  let canAsk = stopped === null;
+  const chatOf = async (route: NativeGapRoute, peer: string) => {
+    if (!canAsk) return null;
+    try {
+      return await ask(() => deps.chatOf(route.instanceId, peer));
+    } catch {
+      canAsk = false;
+      return null;
+    }
+  };
+  for (const plan of plans) {
+    const unusual = await reportNumber(deps, limits, plan, chatOf);
+    totals.numbers++;
+    totals.checked += plan.checked;
+    totals.missing += plan.missing.length;
+    totals.handedOver += plan.handedOver.length;
+    totals.unusual += unusual;
+  }
+  const handed = plans.flatMap((plan) => plan.handedOver);
+  try {
+    if (handed.length) totals.putBack = await confirmHandedOver(deps, limits, handed);
+    if (complete) {
+      // Still on its way: it may fail after tonight, so the next run looks at it again.
+      const young = arrivalBound(started - limits.waitingMs);
+      const waiting = plans.flatMap((plan) => plan.waiting).filter((id) => id >= young);
+      await deps.saveState({ until, waiting: waiting.sort().slice(-limits.maxWaiting) });
+      dropped = Math.max(0, waiting.length - limits.maxWaiting);
+    }
+  } catch (error) {
+    deps.report('chatwoot_daily_compare_failed', { errorClass: (error as Error)?.name || 'Error', queries });
+    return { ...totals, stopped: 'failed' };
+  }
+  deps.report('chatwoot_daily_compare_done', { ...totals, stopped, dropped, queries, ms: deps.now() - started });
   return { ...totals, stopped };
+}
+
+async function handOver(deps: DailyCompareDeps, plan: Plan) {
+  const at = new Date(deps.now());
+  try {
+    if (plan.gaps.length) {
+      await applyNativeGaps({ selected: plan.gaps, skip: [] } as any, deps.gaps, at);
+      plan.handedOver.push(...plan.gaps.map((gap) => gap.identity));
+    }
+    for (const [index, row] of plan.retries.entries())
+      if (await deps.recovery.requeue(row, 'history_pending', new Date(at.getTime() + index * 10), at))
+        plan.handedOver.push(row.id);
+  } finally {
+    // At once, so that a run that breaks off later still says what it wrote.
+    const { instanceName: number } = plan.route;
+    deps.report('chatwoot_daily_compare_handed_over', { number, count: plan.handedOver.length });
+  }
+  const handed = new Set(plan.handedOver);
+  plan.waiting.push(
+    ...plan.missing.filter((found) => handed.has(found.identity)).flatMap((found) => found.rows.map((row) => row.id)),
+  );
 }
 
 async function compareNumber(
@@ -169,10 +261,10 @@ async function compareNumber(
   route: NativeGapRoute,
   rows: CompareIndexRow[],
   since: number,
-  mode: DailyCompareMode,
+  carried: Set<string>,
   ask: <R>(read: () => Promise<R>) => Promise<R>,
   slices: <K, R>(list: K[], read: (part: K[]) => Promise<Iterable<R>>) => Promise<R[]>,
-) {
+): Promise<Plan> {
   const groups = new Map<string, Found>();
   let old = 0;
   let inbox: { id: number; at: number } | null = null;
@@ -181,7 +273,7 @@ async function compareNumber(
       inbox = { id: row.chatwootInboxId, at: row.messageTimestamp };
     if (!keyOk(row.key)) continue;
     // Stored now, sent long ago: the phone's old history, not a message of this day.
-    if (row.messageTimestamp * 1000 < since - limits.windowMs) {
+    if (row.messageTimestamp * 1000 < since - limits.windowMs && !carried.has(row.id)) {
       old++;
       continue;
     }
@@ -296,68 +388,76 @@ async function compareNumber(
     }
   }
 
-  const handedOver: string[] = [];
-  if (mode === 'repair' && !held) {
-    gaps.sort((a, b) => a.timestampMs - b.timestampMs || a.identity.localeCompare(b.identity));
-    const at = new Date(deps.now());
-    if (gaps.length) {
-      await applyNativeGaps({ selected: gaps, skip: [] } as any, deps.gaps, at);
-      handedOver.push(...gaps.map((gap) => gap.identity));
-    }
-    for (const [index, row] of retries.entries())
-      if (await deps.recovery.requeue(row, 'history_pending', new Date(at.getTime() + index * 10), at))
-        handedOver.push(row.id);
-  }
+  gaps.sort((a, b) => a.timestampMs - b.timestampMs || a.identity.localeCompare(b.identity));
+  return {
+    route,
+    inboxId: inbox?.id ?? null,
+    checked: all.length,
+    old,
+    notShown,
+    onlyLinkMissing: present,
+    waiting: waiting.flatMap((found) => found.rows.map((row) => row.id)),
+    missing: missing.map(({ found }) => found),
+    unusual,
+    gaps,
+    retries,
+    held,
+    handedOver: [],
+  };
+}
 
-  // What a person should look at: number, chat and time are enough to find it.
-  const items = [
-    ...unusual,
-    ...(held || mode === 'report'
-      ? missing
-          .filter(({ found }) => !unusual.some((item) => item.found === found))
-          .map(({ found }) => ({ found, reason: held ?? 'missing' }))
-      : []),
+/** What a person should look at: number, chat and time are enough to find it. */
+async function reportNumber(
+  deps: DailyCompareDeps,
+  limits: typeof DAILY_COMPARE,
+  plan: Plan,
+  chatOf: (route: NativeGapRoute, peer: string) => Promise<number | null>,
+) {
+  const named = new Set([...plan.unusual.map((item) => item.found.identity), ...plan.handedOver]);
+  const items: Item[] = [
+    ...plan.unusual,
+    ...plan.missing
+      .filter((found) => !named.has(found.identity))
+      .map((found) => ({ found, reason: plan.held ?? 'missing' })),
   ];
+  const chats = new Map<string, number | null>();
   const shown = [];
-  for (const { found, reason } of items.slice(0, limits.maxItems))
+  for (const { found, reason } of items.slice(0, limits.maxItems)) {
+    if (!chats.has(found.peer)) chats.set(found.peer, await chatOf(plan.route, found.peer));
     shown.push({
-      chat: await ask(() => deps.chatOf(route.instanceId, found.peer)),
+      chat: chats.get(found.peer),
       at: new Date(found.timestampMs).toISOString().slice(0, 16) + 'Z',
       from: found.fromMe ? 'ours' : 'client',
       type: found.rows.find((row) => row.messageType !== 'reactionMessage')?.messageType,
       reason,
     });
+  }
   deps.report('chatwoot_daily_compare', {
-    number: route.instanceName,
-    inboxId: inbox?.id ?? null,
-    mode,
-    checked: all.length,
-    missing: missing.length,
-    missingFromClients: missing.filter(({ found }) => !found.fromMe).length,
-    handedOver: handedOver.length,
-    onlyLinkMissing: present,
-    waiting: waiting.length,
-    notShown,
-    old,
-    held,
+    number: plan.route.instanceName,
+    inboxId: plan.inboxId,
+    checked: plan.checked,
+    missing: plan.missing.length,
+    missingFromClients: plan.missing.filter((found) => !found.fromMe).length,
+    handedOver: plan.handedOver.length,
+    onlyLinkMissing: plan.onlyLinkMissing,
+    waiting: plan.waiting.length,
+    notShown: plan.notShown,
+    old: plan.old,
+    held: plan.held,
     unusual: items.length,
     items: shown,
   });
-  return { checked: all.length, missing: missing.length, handedOver, unusual: items.length };
+  return items.length;
 }
 
-/** Looks a few minutes whether the history lane delivered; what did not work is reported tomorrow as failed. */
-async function confirmHandedOver(
-  deps: DailyCompareDeps,
-  limits: typeof DAILY_COMPARE,
-  handed: { id: string; number: string }[],
-) {
+/** Looks a few minutes whether the history lane delivered; the next run looks at all of them again. */
+async function confirmHandedOver(deps: DailyCompareDeps, limits: typeof DAILY_COMPARE, handed: string[]) {
   const end = deps.now() + limits.confirmMs;
   for (;;) {
     let confirmed = 0;
     let waiting = 0;
     for (let i = 0; i < handed.length; i += limits.idsPerQuery) {
-      const rows = await deps.ledger(handed.slice(i, i + limits.idsPerQuery).map(({ id }) => id));
+      const rows = await deps.ledger(handed.slice(i, i + limits.idsPerQuery));
       confirmed += rows.filter((row) => row.state === 'confirmed').length;
       waiting += rows.filter((row) => ['pending', 'history_pending'].includes(row.state)).length;
     }
@@ -365,6 +465,11 @@ async function confirmHandedOver(
     await deps.sleep(15_000);
   }
 }
+
+export const isCompareState = (value: any): value is CompareState =>
+  Number.isSafeInteger(value?.until) &&
+  Array.isArray(value.waiting) &&
+  value.waiting.every((id: unknown) => typeof id === 'string');
 
 export const isDailyCompareMode = (value: unknown): value is DailyCompareMode =>
   value === 'report' || value === 'repair' || value === 'off';
@@ -391,6 +496,12 @@ export function dailyCompareReads(prisma: any, chatwoot: () => Pool) {
         arrivalBound(from),
         arrivalBound(until),
         limit,
+      ),
+    indexOf: (ids: string[]): Promise<CompareIndexRow[]> =>
+      prisma.$queryRawUnsafe(
+        `SELECT id, "instanceId", key, "messageType", "messageTimestamp", "chatwootMessageId", "chatwootInboxId"
+           FROM "Message" WHERE id = ANY($1::text[])`,
+        ids,
       ),
     ledger: (ids: string[]): Promise<RecoveryRow[]> =>
       ids.length ? prisma.chatwootInboundDelivery.findMany({ where: { id: { in: ids } } }) : Promise.resolve([]),

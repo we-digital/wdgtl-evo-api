@@ -82,6 +82,7 @@ import { extractChatwootContacts } from '@api/integrations/chatbot/chatwoot/util
 import {
   DAILY_COMPARE_KEY,
   dailyCompareReads,
+  isCompareState,
   isDailyCompareMode,
   msUntil,
   runDailyCompare,
@@ -699,7 +700,7 @@ export class ChatwootService {
   /**
    * Nightly comparison with Chatwoot at CHATWOOT_DAILY_COMPARE_AT (UTC, default 18:00),
    * see chatwoot-daily-compare.ts. The mode (off, report, repair) is read from the cache
-   * before every number, so it works without a restart; without a value it is off.
+   * before every read and write, so it works without a restart; without a value it is off.
    */
   private startDailyCompare() {
     if (this.dailyCompareTimer) return;
@@ -726,11 +727,11 @@ export class ChatwootService {
       now: Date.now,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       mode,
-      checkpoint: async () => {
-        const value = await this.cache.hGet(DAILY_COMPARE_KEY, 'until');
-        return Number.isSafeInteger(value) ? value : null;
+      state: async () => {
+        const value = await this.cache.hGet(DAILY_COMPARE_KEY, 'state');
+        return isCompareState(value) ? value : null;
       },
-      saveCheckpoint: (until) => this.cache.hSet(DAILY_COMPARE_KEY, 'until', until),
+      saveState: (state) => this.cache.hSet(DAILY_COMPARE_KEY, 'state', state),
       routes: () => gaps.routes(),
       bodies: gaps.bodies,
       outboundIds: gaps.chatwootOutboundIds,

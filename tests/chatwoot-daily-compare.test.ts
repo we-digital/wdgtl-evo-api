@@ -10,8 +10,14 @@ import {
   msUntil,
   runDailyCompare,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-daily-compare';
-import { NativeGapRoute, NativeGapRow } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-native-gaps';
-import { inboundDeliveryId, inboundLedgerHash } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
+import {
+  NativeGapRoute,
+  NativeGapRow,
+} from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-native-gaps';
+import {
+  inboundDeliveryId,
+  inboundLedgerHash,
+} from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 
 const NOW = Date.UTC(2026, 11, 18, 18);
 const HOUR = 3_600_000;
@@ -90,6 +96,9 @@ interface World {
   outbound?: string[];
   routes?: NativeGapRoute[];
   until?: number | null;
+  carried?: string[];
+  chatFails?: boolean;
+  limits?: typeof DAILY_COMPARE;
   busyTimes?: number;
   waiting?: number;
   readMs?: number;
@@ -99,7 +108,14 @@ async function run(world: World) {
   let busy = world.busyTimes ?? 0;
   const rows = world.rows ?? [];
   const ledger = new Map<string, any>((world.ledger ?? []).map((row) => [row.id, row]));
-  const calls = { ranges: [] as number[][], saved: null as number | null, sources: [] as string[][], reads: 0 };
+  const calls = {
+    ranges: [] as number[][],
+    saved: null as number | null,
+    carried: [] as string[],
+    chats: 0,
+    sources: [] as string[][],
+    reads: 0,
+  };
   const events: [string, any][] = [];
   const read = <T>(value: T) => {
     calls.reads++;
@@ -110,8 +126,11 @@ async function run(world: World) {
     now: () => clock,
     sleep: async (ms) => void (clock += ms),
     mode: async () => (typeof world.mode === 'function' ? world.mode() : (world.mode ?? 'repair')),
-    checkpoint: async () => world.until ?? null,
-    saveCheckpoint: async (until) => void (calls.saved = until),
+    state: async () => (world.until ? { until: world.until, waiting: world.carried ?? [] } : null),
+    saveState: async ({ until, waiting }) => {
+      calls.saved = until;
+      calls.carried = waiting;
+    },
     busy: async () => busy-- > 0,
     routes: () => read(world.routes ?? [route()]),
     index: (from, until) => {
@@ -129,6 +148,7 @@ async function run(world: World) {
         }));
       return read(light as CompareIndexRow[]);
     },
+    indexOf: (ids) => read(rows.filter((row) => ids.includes(row.id)) as CompareIndexRow[]),
     bodies: (ids) => read(rows.filter((row) => ids.includes(row.id))),
     ledger: (ids) => read(ids.flatMap((id) => (ledger.has(id) ? [ledger.get(id)] : []))),
     waitingHistory: () => read(world.waiting ?? 0),
@@ -138,7 +158,11 @@ async function run(world: World) {
       calls.sources.push(ids);
       return read(new Set(ids.filter((id) => world.inChatwoot?.includes(id))));
     },
-    chatOf: () => read(4321),
+    chatOf: () => {
+      calls.chats++;
+      if (world.chatFails) clock += HOUR;
+      return read(4321);
+    },
     gaps: {
       enqueue: async (items) => {
         for (const item of items) ledger.set(item.id, { ...item, state: 'confirmed', was: item });
@@ -154,7 +178,7 @@ async function run(world: World) {
     },
     report: (event, data) => void events.push([event, data]),
   };
-  const result = await runDailyCompare(deps);
+  const result = await runDailyCompare(deps, world.limits);
   const numbers = events.filter(([event]) => event === 'chatwoot_daily_compare').map(([, data]) => data);
   return { result, numbers, events, calls, written: [...ledger.values()].filter((row) => row.was), clock };
 }
@@ -198,11 +222,98 @@ test('off: no read at all; switched off during the run: it stops and starts agai
   assert.equal((await run({ mode: 'off', rows: full(3) })).calls.reads, 0);
   let asked = 0;
   const { result, numbers, calls } = await run({
-    mode: () => (++asked > 2 ? 'off' : 'repair'),
+    mode: () => (++asked > 28 ? 'off' : 'repair'),
     routes: [route(1), route(2)],
-    rows: full(3),
+    rows: [...full(3), ...full(3, { instanceId: 'inst-2' })],
   });
   assert.deepEqual([result.stopped, numbers.length, calls.saved], ['switched_off', 1, null]);
+});
+
+test('switched off while it waits for a busy database, and between the decision and the write', async () => {
+  let asked = 0;
+  const waits = await run({ mode: () => (++asked > 5 ? 'off' : 'repair'), rows: full(3), busyTimes: 1e9 });
+  assert.deepEqual([waits.result.stopped, waits.calls.reads], ['switched_off', 0]);
+  const rows = [...full(50), missing('LOST')];
+  asked = 0;
+  await run({ mode: () => (asked++, 'report'), rows });
+  const before = asked; // the last ones are the write and the chat number
+  asked = 0;
+  const { result, written, calls, numbers } = await run({
+    mode: () => (++asked >= before - 1 ? 'off' : 'repair'),
+    rows,
+  });
+  assert.deepEqual([result.stopped, written.length, calls.saved], ['switched_off', 0, null]);
+  assert.equal(numbers[0].missing, 1);
+});
+
+test('waiting tonight, failed tomorrow: looked at again tomorrow', async () => {
+  const late = missing('LATE', { arrived: NOW - 30 * HOUR });
+  const tonight = await run({ rows: [...full(50), missing('NEW')], mode: 'report' });
+  assert.deepEqual(tonight.calls.carried, []);
+  const wait = await run({ rows: [late], ledger: [entry(late, 'pending')], until: NOW - 40 * HOUR });
+  assert.deepEqual(wait.calls.carried, [late.id]);
+  const failed = entry(late, 'failed', { terminal: 'failed', lane: 'live' });
+  const next = { rows: [...full(50), late], ledger: [failed], until: NOW - 26 * HOUR };
+  assert.equal((await run(next)).numbers[0].missing, 0);
+  const again = await run({ ...next, carried: [late.id] });
+  assert.deepEqual([again.numbers[0].missing, again.written.length], [1, 1]);
+  assert.deepEqual(again.calls.carried, [late.id]); // put back: did it arrive?
+  const refused = { ...failed, result: { terminal: 'failed', lane: 'history' } };
+  const last = await run({ ...next, ledger: [refused], carried: [late.id] });
+  assert.deepEqual([last.written.length, last.numbers[0].unusual, last.calls.carried], [0, 1, []]);
+});
+
+test('a message that waits for more than 8 days is dropped', async () => {
+  const old = missing('OLD', { arrived: NOW - 9 * 24 * HOUR });
+  const { calls, numbers } = await run({
+    rows: [old],
+    ledger: [entry(old, 'pending')],
+    until: NOW - 26 * HOUR,
+    carried: [old.id],
+  });
+  assert.deepEqual([numbers[0].waiting, calls.carried], [1, []]);
+});
+
+test('what was written is reported also when the time ends while the chats are read', async () => {
+  const rows = full(50);
+  const other = { ...rows[0].key, remoteJid: '10000000002@s.whatsapp.net' };
+  rows[1].key = { ...other, id: 'L1' };
+  const { events, numbers, calls, result } = await run({
+    rows: [...rows, missing('LOST')],
+    gone: [rows[0].chatwootMessageId!, rows[1].chatwootMessageId!, rows[2].chatwootMessageId!],
+    chatFails: true,
+  });
+  assert.deepEqual([numbers[0].handedOver, numbers[0].items.length, result.stopped], [1, 3, null]);
+  assert.equal(calls.chats, 1);
+  assert.equal(calls.saved, NOW - 2 * HOUR);
+  const names = events.map(([event]) => event);
+  assert.ok(names.indexOf('chatwoot_daily_compare_handed_over') < names.indexOf('chatwoot_daily_compare'));
+});
+
+test('one chat is asked for once', async () => {
+  const rows = [...full(600), ...Array.from({ length: 6 }, (_, i) => missing('S' + i))];
+  assert.equal((await run({ mode: 'report', rows })).calls.chats, 1);
+});
+
+test('too many on all numbers together: nothing is put back anywhere', async () => {
+  const world = (count: number) => {
+    const ids = [1, 2, 3];
+    return {
+      routes: ids.map((n) => route(n)),
+      rows: ids.flatMap((n) => {
+        const change = { instanceId: 'inst-' + n };
+        return [...full(1000, change), ...Array.from({ length: count }, (_, i) => missing('A' + i, change))];
+      }),
+    };
+  };
+  assert.equal((await run(world(16))).written.length, 48);
+  const { written, numbers } = await run(world(17));
+  assert.deepEqual([written.length, ...numbers.map(({ held }) => held)], [0, ...Array(3).fill('too_many_in_all')]);
+});
+
+test('too many messages in one run: it ends before they fill the memory', async () => {
+  const { result, calls } = await run({ rows: full(50), limits: { ...DAILY_COMPARE, maxRows: 40 } as any });
+  assert.deepEqual([result.stopped, calls.saved], ['too_many_messages', null]);
 });
 
 test('never twice: a message that is in Chatwoot without a link is left alone', async () => {
@@ -222,7 +333,10 @@ test('a failed entry gets one try on the silent way; after that it is only repor
   const lost = missing('FAILED');
   const live = { terminal: 'failed', lane: 'live' };
   const first = await run({ rows: [...full(50), lost], ledger: [entry(lost, 'failed', live, 'Error')] });
-  assert.deepEqual(first.written.map((row) => row.was.state), ['history_pending']);
+  assert.deepEqual(
+    first.written.map((row) => row.was.state),
+    ['history_pending'],
+  );
   const again = await run({
     rows: [...full(50), lost],
     ledger: [entry(lost, 'failed', { ...live, lane: 'history' }, 'InboundNativeSourceAmbiguous')],
