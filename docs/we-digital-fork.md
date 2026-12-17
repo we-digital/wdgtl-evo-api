@@ -1522,7 +1522,10 @@ A message of these kinds that arrives late (EVO restarted, number offline) goes 
 its original time, with the same text and marks (the importer writes Chatwoot's `quiet_group_message` mark itself,
 because Chatwoot's model code does not run there). It must have reached EVO within 24 hours after it was sent
 (`kindArrivedSoon`): an import of old history brings no old polls or templates by itself. The nightly comparison and
-both recovery modes follow the same rule; older ones stay `likely_unsupported` and count as "not shown". List and event
+both recovery modes follow the same rule; older ones stay `likely_unsupported` and count as "not shown". The age is
+checked only where an entry is made or put back: a script that sets an entry closed as `InboundUnsupportedTypeSkipped`
+back to `history_pending` without `predictRecovery` delivers it, however old. In a group, a mention inside a late poll
+or invitation stays a number. List and event
 messages stay skipped (none seen). View-once media and WhatsApp's "open on the phone" placeholders are untouched.
 
 `whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged
