@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { inboundTypeSkipped } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 import {
-  INBOUND_UNSUPPORTED_TYPES,
-  inboundTypeSkipped,
-} from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
-import {
+  CANNOT_SHOW,
   MESSAGE_KINDS,
   messageKindMarks,
   messageKindText,
@@ -56,7 +54,11 @@ test('a company template shows its text and buttons in both stored shapes', () =
   assert.equal(messageKindText({ templateMessage: {} }), 'Company message without text');
   assert.equal(
     messageKindText({
-      buttonsMessage: { contentText: 'Confirm?', footerText: 'Bank', buttons: [{ buttonText: { displayText: 'Yes' } }] },
+      buttonsMessage: {
+        contentText: 'Confirm?',
+        footerText: 'Bank',
+        buttons: [{ buttonText: { displayText: 'Yes' } }],
+      },
     }),
     'Confirm?\nBank\n[Yes]',
   );
@@ -99,6 +101,85 @@ test('an invitation never shows its code, a sticker is named', () => {
   assert.equal(messageKindText({ lottieStickerMessage: { message: { stickerMessage: {} } } }), 'Animated sticker');
 });
 
+test('an event shows its name, Bali time and place', () => {
+  const event = {
+    name: 'Signing',
+    startTime: { low: 1_797_573_600, high: 0, unsigned: false },
+    location: { name: 'Office', address: 'Jl. Raya 1' },
+    description: 'Bring the passport',
+    joinLink: 'https://example.test/j',
+  };
+  const rest =
+    'Signing\n18 Dec 2026, 14:00 (Bali time)\nOffice\nJl. Raya 1\nBring the passport\nhttps://example.test/j';
+  assert.equal(messageKindText({ eventMessage: event }), `*Event*\n${rest}`);
+  assert.equal(messageKindText({ eventMessage: { ...event, isCanceled: true } }), `*Cancelled event*\n${rest}`);
+  assert.equal(messageKindText({ eventMessage: { name: 'Later' } }), '*Event*\nLater');
+});
+
+test('a list shows its entries, an answer to a button the chosen text', () => {
+  assert.equal(
+    messageKindText({
+      listMessage: {
+        title: 'Menu',
+        description: 'Pick one',
+        buttonText: 'Open',
+        sections: [{ title: 'Visa', rows: [{ title: 'KITAS', rowId: '1' }, { title: 'VOA' }] }],
+        footerText: 'Shop',
+      },
+    }),
+    'Menu\nPick one\nVisa\n- KITAS\n- VOA\nShop',
+  );
+  assert.equal(messageKindText({ buttonsResponseMessage: { selectedDisplayText: 'Yes' } }), 'Yes');
+  assert.equal(messageKindText({ templateButtonReplyMessage: { selectedDisplayText: 'No' } }), 'No');
+  assert.equal(messageKindText({ interactiveResponseMessage: { body: { text: 'Done' } } }), 'Done');
+  assert.equal(
+    messageKindText({ listResponseMessage: { title: 'KITAS', singleSelectReply: { selectedRowId: '1' } } }),
+    'KITAS',
+  );
+});
+
+test('a wrapped message shows what is inside, a kind without text says so', () => {
+  assert.equal(
+    messageKindText({ groupMentionedMessage: { message: { extendedTextMessage: { text: 'Hello all' } } } }),
+    'Hello all',
+  );
+  assert.equal(
+    messageKindText({ pollCreationMessageV4: { message: { pollCreationMessageV3: { name: 'When?' } } } }),
+    '*Poll*\nWhen?',
+  );
+  assert.equal(messageKindText({ questionMessage: { message: { conversation: 'Why?' } } }), 'Why?');
+  assert.equal(messageKindText({ botInvokeMessage: {} }), CANNOT_SHOW);
+  assert.deepEqual(messageKindMarks({ botInvokeMessage: { message: { listMessage: { title: 'Menu' } } } }), {
+    no_auto_reply: true,
+    quiet: true,
+  });
+  assert.deepEqual(messageKindMarks({ questionMessage: { message: { conversation: 'Why?' } } }), {
+    no_auto_reply: true,
+  });
+  assert.equal(messageKindText({ stickerPackMessage: { name: 'x' } }), CANNOT_SHOW);
+  for (const kind of MESSAGE_KINDS) assert.ok(messageKindText({ [kind]: {} }), kind);
+});
+
+test('technical messages and unknown kinds make no line', () => {
+  for (const kind of [
+    'protocolMessage',
+    'senderKeyDistributionMessage',
+    'reactionMessage',
+    'encReactionMessage',
+    'pollUpdateMessage',
+    'encEventResponseMessage',
+    'encCommentMessage',
+    'keepInChatMessage',
+    'pinInChatMessage',
+    'albumMessage',
+    'editedMessage',
+    'secretEncryptedMessage',
+    'messageHistoryBundle',
+    'somethingNew',
+  ])
+    assert.equal(messageKindText({ [kind]: { text: 'x' } }), undefined, kind);
+});
+
 test('ordinary messages and view-once media are left alone', () => {
   for (const message of [
     null,
@@ -117,19 +198,16 @@ test('nothing automatic answers a kind; only company messages are quiet', () => 
   for (const kind of MESSAGE_KINDS)
     assert.deepEqual(
       messageKindMarks({ [kind]: {} }),
-      ['templateMessage', 'buttonsMessage', 'interactiveMessage'].includes(kind)
+      ['templateMessage', 'buttonsMessage', 'interactiveMessage', 'listMessage', 'highlyStructuredMessage'].includes(
+        kind,
+      )
         ? { no_auto_reply: true, quiet: true }
         : { no_auto_reply: true },
     );
 });
 
-test('live kinds are delivered, history still skips them', () => {
-  for (const messageType of INBOUND_UNSUPPORTED_TYPES) {
-    assert.equal(inboundTypeSkipped({ state: 'history_pending', payload: { messageType } }), true);
-    assert.equal(
-      inboundTypeSkipped({ state: 'pending', payload: { messageType } }),
-      ['listMessage', 'eventMessage'].includes(messageType),
-    );
-  }
-  assert.equal(inboundTypeSkipped({ state: 'pending', payload: { messageType: 'conversation' } }), false);
+test('every kind with a text is delivered, a placeholder is skipped', () => {
+  for (const messageType of MESSAGE_KINDS) assert.equal(inboundTypeSkipped({ payload: { messageType } }), false);
+  assert.equal(inboundTypeSkipped({ payload: { messageType: 'conversation' } }), false);
+  assert.equal(inboundTypeSkipped({ payload: { messageType: 'placeholderMessage' } }), true);
 });

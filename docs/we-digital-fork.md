@@ -1500,8 +1500,8 @@ The ledger mode takes `--history-older-than-hours=<n>`: a live row whose WhatsAp
 still has its native source is requeued into the history lane, so an old message is not replayed through the live API
 (notifications, automations, reopened conversations). `associatedChildMessage` is no longer predicted unsupported.
 
-Unsupported types (owner decision 2026-11-11): lottie stickers, templates, buttons, interactive/list messages, polls,
-product, order and event messages are not delivered to Chatwoot. The inbound queue closes such a row at once as
+Unsupported types (owner decision 2026-11-11; since 2026-12-17 only WhatsApp's placeholder, see below) are not
+delivered to Chatwoot. The inbound queue closes such a row at once as
 `ignored` with `InboundUnsupportedTypeSkipped`, before any receiver call, instead of retrying it for a day and ending
 `failed`. Both recovery modes take `--skip-unsupported`: the ledger mode closes its `likely_unsupported` rows the same
 way (CAS on state and attempts), and the native mode records them as `ignored` ledger rows so they stop showing up as
@@ -1512,16 +1512,28 @@ gaps. Both are part of the plan hash.
 Every message must be visible in Chatwoot, so live messages of these kinds are now delivered as text
 (`chatwoot-message-kinds.ts`): polls (question and options), group invitations (name and caption; the code of such an
 invitation works only inside WhatsApp, so there is no link), products, orders, lottie stickers ("Animated sticker"),
-and company templates, buttons and interactive messages (text, buttons with their links, carousel cards).
+company templates, buttons, interactive messages and lists (text, buttons with their links, carousel cards, entries),
+events (name, Bali time, place, description), answers to a button or list (the chosen text), and the text or poll inside a
+wrapper such as a mention of the whole group. Kinds a person writes that have no text we can show (payment, planned
+call, sticker pack and so on, `NAMELESS_KINDS`) get one line: "Message of a kind Chatwoot can't show. Open it on the
+phone."
+
+That list is fixed on purpose: a technical message must not make a line. Not shown: poll votes, answers to an event,
+encrypted comments, view-once media, placeholders. A kind newer than our Baileys arrives as an empty message and cannot
+be told from a technical one; `chatwoot_message_kind_not_shown` logs the type of every live message without a text.
 
 `we_digital_ingress` carries `no_auto_reply: true` for all of them, so that Chatwoot's automatic answers stay silent,
 and `quiet: true` for the company kinds, which make no chat unread and start no waiting time. Chatwoot must know both
 marks before this version runs.
 
-Only the live lane changed. `history_pending` rows and the recovery tools still close these types as
-`InboundUnsupportedTypeSkipped`: a restart or an import posts nothing old by itself. A message of these kinds that
-arrives while the number is offline goes through the history lane and is therefore not shown yet. List and event
-messages stay skipped (none seen). View-once media and WhatsApp's "open on the phone" placeholders are untouched.
+A message of these kinds that arrives late (EVO restarted, number offline) goes through the history lane: silent, at
+its original time, with the same text and marks (the importer writes Chatwoot's `quiet_group_message` mark itself,
+because Chatwoot's model code does not run there). It must have reached EVO within 24 hours after it was sent
+(`kindArrivedSoon`): an import of old history brings no old polls or templates by itself. The nightly comparison and
+both recovery modes follow the same rule; older ones stay `likely_unsupported` and count as "not shown". The age is
+checked only where an entry is made or put back: a script that sets an entry closed as `InboundUnsupportedTypeSkipped`
+back to `history_pending` without `predictRecovery` delivers it, however old. In a group, a mention inside a late poll
+or invitation stays a number. View-once media and WhatsApp's "open on the phone" placeholders are untouched.
 
 `whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged
 when the same id arrives readable later (within the same run, last 1,000 ids).
@@ -1621,12 +1633,13 @@ messages EVO stored are also in Chatwoot. It is off until a mode is set in the c
 read and every write, so a change works at once, without a restart:
 
 ```
-docker exec -e MODE=off <EVO container> node -e 'const c=require("redis").createClient({url:process.env.CACHE_REDIS_URI});(async()=>{await c.connect();const k=process.env.CACHE_REDIS_PREFIX_KEY+":dailyCompare:chatwoot";if(process.env.MODE)await c.hSet(k,"mode",JSON.stringify(JSON.stringify(process.env.MODE)));console.log(await c.hGet(k,"mode"));await c.quit()})().catch(e=>{console.error(e.name);process.exit(1)})'
+docker exec -e MODE=off <EVO container> node -e 'require("dotenv").config();const c=require("redis").createClient({url:process.env.CACHE_REDIS_URI});(async()=>{await c.connect();const k=(process.env.CACHE_REDIS_PREFIX_KEY||"evolution-cache")+":dailyCompare:chatwoot";if(process.env.MODE)await c.hSet(k,"mode",JSON.stringify(JSON.stringify(process.env.MODE)));console.log(await c.hGet(k,"mode"));await c.quit()})().catch(e=>{console.error(e.name);process.exit(1)})'
 ```
 
 This line, with `MODE=off`, is the emergency stop. `MODE=report` only looks and reports, `MODE=repair` also puts missing
 messages back. It prints the stored value, `"\"off\""`; with an empty `MODE=` it only shows it. The value is under
 `<CACHE_REDIS_PREFIX_KEY>:dailyCompare:chatwoot`, field `mode`.
+The prefix usually comes from the `.env` inside the image, which a `docker exec` does not see: hence `dotenv`.
 
 It covers messages that arrived since the last complete run, up to 2 hours ago, at most 3 days back (the first run: 26
 hours). Per number with history import switched on:

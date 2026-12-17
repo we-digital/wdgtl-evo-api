@@ -85,6 +85,8 @@ export type HistoryMessageImportOptions = {
   identityPushNames?: Map<string, string>;
   database?: Pool;
   chatwootUser?: ChatwootUser;
+  // Marks for Chatwoot (messageKindMarks) by the id of the message in EVO.
+  kindMarks?: Map<string, object>;
 };
 
 class ChatwootImport {
@@ -1104,7 +1106,9 @@ class ChatwootImport {
                     ? { provider_history_template: retainedTemplate(message.message).metadata }
                     : message.message?.buttonsMessage
                       ? { provider_history_buttons: retainedButtons(message.message).metadata }
-                      : {},
+                      : options.kindMarks?.has(message.id)
+                        ? { we_digital_ingress: options.kindMarks.get(message.id) }
+                        : {},
                 ),
               );
               const bindAttributes = `$${bindInsertMsg.length}`;
@@ -1120,7 +1124,8 @@ class ChatwootImport {
               params: chunk.params,
               sql: `INSERT INTO messages
               (content, processed_message_content, account_id, inbox_id, conversation_id, message_type, private,
-              content_type, sender_type, sender_id, source_id, created_at, updated_at, content_attributes)
+              content_type, sender_type, sender_id, source_id, created_at, updated_at, content_attributes,
+              additional_attributes)
               SELECT DISTINCT ON (candidate.inbox_id, candidate.source_id)
                 candidate.content,
                 candidate.content,
@@ -1135,7 +1140,11 @@ class ChatwootImport {
                 candidate.source_id,
                 to_timestamp(candidate.message_timestamp),
                 to_timestamp(candidate.message_timestamp),
-                candidate.content_attributes
+                candidate.content_attributes,
+                -- What Chatwoot's Messages::ProviderNotice does with a quiet message; its model code does not run here.
+                CASE WHEN candidate.message_type = 0
+                      AND candidate.content_attributes -> 'we_digital_ingress' ->> 'quiet' = 'true'
+                  THEN '{"quiet_group_message": {"counted_user_ids": []}}'::jsonb ELSE '{}'::jsonb END
               FROM (VALUES ${chunk.values.slice(0, -1)}) AS candidate(
                 content,
                 account_id,

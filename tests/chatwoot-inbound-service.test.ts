@@ -65,7 +65,7 @@ import {
   inboundPresentUnverifiedClasses,
   inboundReceiverHttpError,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-receiver-errors';
-import { messageKindText } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
+import { kindArrivedSoon, messageKindAsText, messageKindText } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import { extractWhatsappReplyStanzaId } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-reply-context';
 
 import { requireTrustedChatwootUrl } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-trusted-egress';
@@ -101,7 +101,7 @@ function literalService() {
     // The provider bus is off in these sandboxes (utils/chatwoot-bus.ts).
     busInstanceEnabled: () => false,
     BUS_CAPTURE_CONVERSATION: -1,
-    messageKindText,
+    kindArrivedSoon, messageKindAsText, messageKindText,
     module: { exports: undefined as any },
     historyRecoveryDestination: () => ({ destinationKey: "synthetic-destination" }),
     Buffer,
@@ -1170,6 +1170,73 @@ test('native history capture keeps source-only records outside import window and
   assert.equal(native.length,7); assert.equal(intents.length,1);
 });
 
+
+test('polls and company messages that arrive late get an entry, old ones from an import do not', async () => {
+  const service = literalService();
+  const intents: any[] = [];
+  service.getProvider = async () => ({ id: 'route', instanceId: 'one', enabled: true, importMessages: true, accountId: '1', daysLimitImportMessages: 30, ignoreJids: [] });
+  service.configService = { get: () => ({ ENABLED: true }) };
+  service.prismaRepository = {
+    setting: { findUnique: async () => null },
+    $transaction: async (fn: any) =>
+      fn({
+        message: { findMany: async () => [], createMany: async () => undefined },
+        chatwootInboundDelivery: { createMany: async ({ data }: any) => intents.push(...data) },
+      }),
+  };
+  const row = (id: string, messageType: string, message: any, hours: number) => ({
+    instanceId: 'one',
+    key: { id, remoteJid: '10000000002@s.whatsapp.net', fromMe: false },
+    messageType,
+    message: { [messageType]: message },
+    messageTimestamp: Math.floor(Date.now() / 1000) - hours * 3600,
+  });
+  await service.persistReceivedHistory({ instanceId: 'one', instanceName: 'synthetic' }, [
+    row('poll', 'pollCreationMessageV3', { name: 'When?', options: [] }, 23),
+    row('oldpoll', 'pollCreationMessageV3', { name: 'When?', options: [] }, 25),
+    row('template', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 1),
+    row('oldtemplate', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 25),
+    row('invite', 'groupInviteMessage', { groupName: 'Trip' }, 1),
+    row('list', 'placeholderMessage', {}, 1),
+    { ...row('oldtext', 'conversation', '', 25), message: { conversation: 'text' } },
+  ]);
+  assert.deepEqual(
+    intents.map((item) => [item.sourceId, item.state]),
+    ['poll', 'template', 'invite', 'oldtext'].map((id) => ['WAID:' + id, 'history_pending']),
+  );
+});
+
+test('a poll delivered by the history lane is confirmed by the text Chatwoot got', async () => {
+  const f = fixture();
+  (f.provider as any).importMessages = true;
+  f.item.state = 'history_pending';
+  f.item.providerFingerprint = f.service.inboundProviderFingerprint(f.provider);
+  f.native.messageType = 'pollCreationMessageV3';
+  f.native.message = { pollCreationMessageV3: { name: 'When?', options: [{ optionName: 'Monday' }] } };
+  f.item.payload = structuredClone(f.native);
+  f.item.payloadHash = inboundPayloadHash(f.item.payload);
+  f.service.getStoredHistoryRecoveryInbox = async () => ({ id: 42 });
+  f.service.syncStoredHistoryRecoveryBatch = async (_instance: any, _batch: any, fromQueue: boolean) => {
+    assert.equal(fromQueue, true);
+    return {
+      skippedMessages: 0,
+      placeholderMessages: 0,
+      outcomes: [{ sourceId: f.item.sourceId, status: 'imported' }],
+      nativeBindings: [{ sourceId: f.item.sourceId, status: 'bound', messageId: 9, conversationId: 77 }],
+    };
+  };
+  f.service.prismaRepository.message.findUnique = async () => ({
+    ...f.native,
+    chatwootMessageId: 9,
+    chatwootInboxId: 42,
+    chatwootConversationId: 77,
+  });
+  const row = { ...f.owner(), display_id: 77, created_at_epoch: f.native.messageTimestamp };
+  f.rows = [{ ...row, content: '**Poll**\nWhen?\n- Monday' }];
+  assert.equal((await f.service.deliverQueuedInbound(f.item)).id, 9);
+  f.rows = [{ ...row, content: 'something else' }];
+  await assert.rejects(f.service.deliverQueuedInbound(f.item), /InboundHistoryDestinationUnconfirmed/);
+});
 
 test('history delivery refuses groupsIgnore and late resolved ignored LID aliases before importer writes', async()=>{
  for(const kind of ['group','exact','wildcard']) {

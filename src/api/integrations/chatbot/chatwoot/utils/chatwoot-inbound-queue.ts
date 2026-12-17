@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { BUS_REPUBLISH_AFTER_MS, INBOUND_BUS_PUBLISHED } from './chatwoot-bus';
-import { MESSAGE_KINDS } from './chatwoot-message-kinds';
+import { kindArrivedSoon, messageKindText } from './chatwoot-message-kinds';
 
 export type InboundPayload = Record<string, any>;
 export type InboundAck = { id: number; inbox_id: number; conversation_id: number };
@@ -82,29 +82,22 @@ export function inboundHistoryRetryDelayMs(attempts: number): number {
 }
 
 // Message types Chatwoot cannot render (owner decision 2026-11-11): they are
-// not delivered. Since 2026-12-17 live messages of the MESSAGE_KINDS are shown
-// as text; history and the recovery tools still skip them, so that a restart or
-// an import brings back nothing old by itself.
+// not delivered. Since 2026-12-17 the MESSAGE_KINDS are shown as text; whoever
+// makes a history entry takes them only when they arrived within a day
+// (kindArrivedSoon), so that an import brings back nothing old by itself.
 // The row is closed at once as ignored with this reason, never
 // retried, so it holds no slot and never shows up as a failure.
-export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set([
-  'lottieStickerMessage',
-  'buttonsMessage',
-  'templateMessage',
-  'interactiveMessage',
-  'listMessage',
-  'pollCreationMessage',
-  'pollCreationMessageV2',
-  'pollCreationMessageV3',
-  'productMessage',
-  'orderMessage',
-  'eventMessage',
-]);
+export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set(['placeholderMessage']);
 export const INBOUND_UNSUPPORTED_SKIPPED = 'InboundUnsupportedTypeSkipped';
 
-export function inboundTypeSkipped(item: { state: string; payload: any }): boolean {
-  const type = item.payload?.messageType;
-  return INBOUND_UNSUPPORTED_TYPES.has(type) && (item.state === 'history_pending' || !MESSAGE_KINDS.has(type));
+export function inboundTypeSkipped(item: { payload: any }): boolean {
+  return INBOUND_UNSUPPORTED_TYPES.has(item.payload?.messageType);
+}
+
+/** A kind that the recovery tools and the nightly comparison leave alone: never shown, or old when it arrived. */
+export function inboundTypeUnsupported(body: Record<string, any>, arrivedMs: number): boolean {
+  if (messageKindText(body.message) === undefined) return INBOUND_UNSUPPORTED_TYPES.has(body.messageType);
+  return body.status === 'EDITED' || !kindArrivedSoon(body.messageTimestamp, arrivedMs);
 }
 
 // Errors that cannot change by retrying the same frozen source. The row is

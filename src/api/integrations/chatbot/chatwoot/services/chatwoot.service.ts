@@ -228,7 +228,12 @@ import {
   unwrapChatwootPayload,
   updateChatwootMessageJson,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-api';
-import { messageKindMarks, messageKindText } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
+import {
+  kindArrivedSoon,
+  messageKindAsText,
+  messageKindMarks,
+  messageKindText,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import { reconcileNativeEventBinding } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-native-event-binding';
 import {
   resolveNativeChatProbeId,
@@ -6871,7 +6876,9 @@ export class ChatwootService {
     return persistHistoryIngress(this.prismaRepository, instance.instanceId, messages, (body) =>
       enabled &&
       body.messageTimestamp >= since &&
-      this.isDurableInboundBody(body) &&
+      (messageKindText(body.message) === undefined
+        ? this.isDurableInboundBody(body)
+        : this.isDurableLiveBody(body) && kindArrivedSoon(body.messageTimestamp, Date.now())) &&
       !isInboundTransportOnly(body) &&
       allowed.has(inboundDeliveryId(instance.instanceId, body)) &&
       !ignoresHistoryPeer(provider, body, settings?.groupsIgnore)
@@ -7174,7 +7181,7 @@ export class ChatwootService {
     )
       throw new Error('InboundHistoryOutcomeUnconfirmed');
     await this.verifyQueuedHistoryDestination(
-      normalized.messages[0],
+      messageKindAsText(normalized.messages[0]),
       instance,
       provider,
       inbox.id,
@@ -8203,7 +8210,9 @@ export class ChatwootService {
         const isInteractiveButtonMessage = !kindText && this.isInteractiveButtonMessage(body.messageType, body.message);
 
         if (!bodyMessage && !isMedia && !reactionMessage && !isInteractiveButtonMessage) {
-          this.logger.warn('no body message found');
+          this.logger.warn(
+            JSON.stringify({ event: 'chatwoot_message_kind_not_shown', messageType: body.messageType ?? null }),
+          );
           return;
         }
 
@@ -10316,10 +10325,26 @@ export class ChatwootService {
         select: { messageId: true },
       });
       const editedIds = new Set(retainedEdits.map((edit) => edit.messageId));
+      // Polls, invitations and company messages from the queue go in as text, like live ones. An import of a number's
+      // whole history keeps its own rules.
+      const kindMarks = new Map<string, object>(
+        historyIngress
+          ? authoritativeMessages
+              .filter(
+                (message) =>
+                  message.status !== 'EDITED' &&
+                  !editedIds.has(message.id) &&
+                  messageKindText(message.message) !== undefined,
+              )
+              .map((message) => [message.id, messageKindMarks(message.message)])
+          : [],
+      );
       const classifications = new Map(
         authoritativeMessages.map((message) => [
           toChatwootSourceId((message.key as { id: string }).id),
-          classifyCachedHistoryRecord(message, message.status === 'EDITED' || editedIds.has(message.id)),
+          kindMarks.has(message.id)
+            ? 'ordinary'
+            : classifyCachedHistoryRecord(message, message.status === 'EDITED' || editedIds.has(message.id)),
         ]),
       );
       const missingPlaintextOriginals = new Map<
@@ -10587,13 +10612,15 @@ export class ChatwootService {
       const preparedBySourceId = new Map(
         ordinaryMessages.map((message) => {
           const sourceId = toChatwootSourceId((message.key as { id: string }).id);
-          const display = ['associatedChildMessage', 'ephemeralMessage'].includes(message.messageType)
-            ? {
-                ...message,
-                messageType: retainedHistoryMedia(message).type,
-                message: retainedHistoryDisplayBody(message),
-              }
-            : message;
+          const display = kindMarks.has(message.id)
+            ? messageKindAsText(message)
+            : ['associatedChildMessage', 'ephemeralMessage'].includes(message.messageType)
+              ? {
+                  ...message,
+                  messageType: retainedHistoryMedia(message).type,
+                  message: retainedHistoryDisplayBody(message),
+                }
+              : message;
           const prepared =
             data.recoveryMode === 'maximize' &&
             !['lottieStickerMessage', 'buttonsMessage'].includes(message.messageType)
@@ -10700,7 +10727,7 @@ export class ChatwootService {
         (message: any) => !existingSourceIds.has(toChatwootSourceId(message.key.id)),
       );
       const cachedMedia = await prepareCachedRecoveryMedia(
-        initiallyMissing.map((message) => storedById.get(message.id)!),
+        initiallyMissing.filter((message) => !kindMarks.has(message.id)).map((message) => storedById.get(message.id)!),
         (message) =>
           this.prismaRepository.media.findFirst({ where: { messageId: message.id, instanceId: message.instanceId } }),
         (name, limit, mime) => this.readCachedRecoveryObject(name, limit, mime),
@@ -10796,6 +10823,7 @@ export class ChatwootService {
         const imported = await chatwootImport.importHistoryMessages(instance, this, inbox, provider, {
           messages: importableMessages,
           identityNames,
+          kindMarks,
         });
         if (!Number.isInteger(imported)) {
           throw new Error(`Chatwoot recovery import failed for ${instance.instanceName}`);
