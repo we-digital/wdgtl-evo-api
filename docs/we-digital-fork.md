@@ -1646,6 +1646,11 @@ The entry of a live message whose first try failed is made again together with t
 (`storeWithEntry`); before, EVO only wrote `chatwoot_ingress_forward_failed` and stored the message without one. Late
 messages are tried three times.
 
+A message WhatsApp shows only on the phone (`placeholderMessage`) is one line in Chatwoot (owner decision 2026-12-17). From
+a client: a normal incoming message, live or at most 24 h late. Our own: the silent history lane, and only where the chat
+exists. If the text comes later under the same id, it takes the place of the line (`replacePhoneOnly`, as an edit). A file
+that comes later leaves the line, an edit can't add one; a message that comes only in a later history package too.
+
 Files to keep on an upstream merge: `chatwoot-late-message.ts`, `persistReceivedHistory`, `deliverQueuedHistory`,
 `syncStoredHistoryRecoveryBatch` (only with `historyIngress`), `messages.upsert`, `messaging-history.set`.
 
