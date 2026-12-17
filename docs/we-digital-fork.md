@@ -1594,3 +1594,33 @@ example undecryptable ones) still covers everything up to the time of the read, 
 old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
+
+## Nightly comparison with Chatwoot (task 116)
+
+`chatwoot-daily-compare.ts` checks once a night, at `CHATWOOT_DAILY_COMPARE_AT` (UTC, default `18:00`), whether the
+messages EVO stored are also in Chatwoot. It is off until a mode is set in the cache, and reads the mode before every
+number, so a change works at once, without a restart:
+
+```
+HSET <CACHE_REDIS_PREFIX_KEY>:ChatwootService:chatwoot:dailyCompare mode '"\"report\""'    # only looks and reports
+HSET ... mode '"\"repair\""'                                                             # also puts missing messages back
+HSET ... mode '"\"off\""'
+```
+
+It covers messages that arrived since the last complete run, up to 2 hours ago, at most 3 days back (the first run: 26
+hours). Per number with history import switched on:
+
+- No Chatwoot id, no ledger entry, not in Chatwoot: `applyNativeGaps` makes a `history_pending` entry. The history lane
+  is silent, keeps the original time and only links a message Chatwoot already has.
+- Failed on the live lane: one try on the history lane. Failed there too: only reported.
+- A Chatwoot id that Chatwoot no longer has: only reported, somebody may have deleted the chat.
+- More than 20 missing, or more than 5 that are over 2% of the number's messages: nothing is put back there. The same
+  while an import of old messages runs.
+
+Every read goes by index, without message texts except for the messages in question, one at a time with 1 s between
+them. The run waits while a session waits for a lock or more than 10 are active, and ends after 20 minutes or two reads
+over 1 s. A run that ended early starts from the same place the next night.
+
+Log events: `chatwoot_daily_compare` per number (counts, and chat number, time, kind and reason for what needs a
+person) and `chatwoot_daily_compare_done`. No texts, names, phone numbers or WhatsApp ids. It does not see messages
+that never reached EVO, for example while a number was logged out.
