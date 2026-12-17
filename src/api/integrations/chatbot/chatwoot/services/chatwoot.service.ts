@@ -80,6 +80,15 @@ import {
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-read';
 import { extractChatwootContacts } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-sync';
 import {
+  DAILY_COMPARE_CACHE,
+  DAILY_COMPARE_KEY,
+  dailyCompareReads,
+  isCompareState,
+  isDailyCompareMode,
+  msUntil,
+  runDailyCompare,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-daily-compare';
+import {
   buildChatwootDeliveryFailureUpdate,
   buildChatwootDeliverySuccessUpdate,
   BUS_OUTBOUND_INVALID,
@@ -159,6 +168,10 @@ import {
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-ignored-history-edit';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
 import {
+  prismaNativeGapReader,
+  prismaNativeGapWriter,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-native-gaps';
+import {
   canonicalInboundBody,
   inboundAcceptedSourceHashes,
   inboundHistoryDocumentProjection,
@@ -184,6 +197,7 @@ import {
   inboundLedgerPayloadIntact,
   inboundPayloadHash,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
+import { prismaRecoveryWriter } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-recovery';
 import {
   ChatwootIngressDeliveryFence,
   chatwootIngressDeliveryKey,
@@ -329,6 +343,7 @@ import {
   OutboundMessageProvenance,
 } from '@api/types/outbound-provenance';
 import { Events } from '@api/types/wa.types';
+import { CacheEngine } from '@cache/cacheengine';
 import { redisClient } from '@cache/rediscache.client';
 import { CacheConf, Chatwoot, ConfigService, Database, HttpServer } from '@config/env.config';
 import { Logger } from '@config/logger.config';
@@ -593,6 +608,7 @@ export class ChatwootService {
     if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) {
       this.inboundQueue.start();
       this.startInboundRetention();
+      this.startDailyCompare();
     }
     if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && process.env.CHATWOOT_BUS_URL) this.startBusOutcomes();
     if (!this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_ASYNC_ENABLED) return;
@@ -683,6 +699,60 @@ export class ChatwootService {
     this.inboundRetentionTimer.unref?.();
   }
   private inboundRetentionTimer: NodeJS.Timeout | null = null;
+
+  /**
+   * Nightly comparison with Chatwoot at CHATWOOT_DAILY_COMPARE_AT (UTC, default 18:00),
+   * see chatwoot-daily-compare.ts. The mode (off, report, repair) is read from the cache
+   * before every read and write, so it works without a restart; without a value it is off.
+   */
+  private startDailyCompare() {
+    if (this.dailyCompareTimer) return;
+    const plan = () => {
+      this.dailyCompareTimer = setTimeout(
+        () => void this.compareWithChatwoot().finally(plan),
+        msUntil(process.env.CHATWOOT_DAILY_COMPARE_AT ?? '', Date.now()),
+      );
+      this.dailyCompareTimer.unref?.();
+    };
+    plan();
+  }
+  private dailyCompareTimer: NodeJS.Timeout | null = null;
+
+  private async compareWithChatwoot() {
+    const cache = new CacheService(new CacheEngine(this.configService, DAILY_COMPARE_CACHE).getEngine());
+    const mode = async () => {
+      const value = await cache.hGet(DAILY_COMPARE_KEY, 'mode');
+      return isDailyCompareMode(value) ? value : 'off';
+    };
+    if ((await mode()) === 'off' || !this.isImportHistoryAvailable()) {
+      this.logger.info(JSON.stringify({ event: 'chatwoot_daily_compare_off' }));
+      return;
+    }
+    const gaps = prismaNativeGapReader(this.prismaRepository);
+    await runDailyCompare({
+      ...dailyCompareReads(this.prismaRepository, () => postgresClient.getChatwootConnection()),
+      now: Date.now,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      mode,
+      state: async () => {
+        const value = await cache.hGet(DAILY_COMPARE_KEY, 'state');
+        return isCompareState(value) ? value : null;
+      },
+      saveState: (state) => cache.hSet(DAILY_COMPARE_KEY, 'state', state),
+      routes: () => gaps.routes(),
+      bodies: gaps.bodies,
+      outboundIds: gaps.chatwootOutboundIds,
+      chatwootSources: async (inboxId, ids) =>
+        new Set(
+          [...(await chatwootImport.getExistingSourceIds(ids, undefined, inboxId))].map((id) =>
+            id.startsWith('WAID:') ? id.slice(5) : id,
+          ),
+        ),
+      gaps: prismaNativeGapWriter(this.prismaRepository),
+      recovery: prismaRecoveryWriter(this.prismaRepository),
+      report: (event, data) => this.logger.info(JSON.stringify({ event, ...data })),
+    });
+  }
   private inboundRetentionRunning = false;
 
   // Inbound media prefetch: the download starts when the message is admitted to the
