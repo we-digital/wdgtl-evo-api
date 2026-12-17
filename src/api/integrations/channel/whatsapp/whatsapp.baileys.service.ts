@@ -66,6 +66,7 @@ import {
   WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS,
   whatsappIngestRunner,
 } from '@api/integrations/channel/whatsapp/whatsapp-ingest-runner';
+import { quoteInReplyChat } from '@api/integrations/channel/whatsapp/whatsapp-quoted-chat';
 import {
   AvatarPicture,
   classifyProfilePictureError,
@@ -3081,7 +3082,6 @@ export class BaileysStartupService extends ChannelStartupService {
     const {
       mentions,
       linkPreview,
-      quoted,
       messageId,
       ephemeralExpiration,
       contextInfo,
@@ -3089,6 +3089,7 @@ export class BaileysStartupService extends ChannelStartupService {
       signal,
       albumParentKey,
     } = transport;
+    const quoted = await quoteInReplyChat(transport.quoted, sender, (lid) => this.phoneJidOfLid(lid));
 
     const option: any = { quoted, ...(await this.groupTransportOptions(sender)) };
 
@@ -6397,10 +6398,13 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private ownerReadRowsOfChat(rows: OwnerReadRow[], remoteJid: string): Promise<OwnerReadRow[]> {
-    return selectOwnerReadRows(rows, remoteJid, async (lid) => {
-      const phoneJid = await this.resolvePhoneJidForLid(lid);
-      return phoneJid ? jidNormalizedUser(phoneJid) : null;
-    });
+    return selectOwnerReadRows(rows, remoteJid, (lid) => this.phoneJidOfLid(lid));
+  }
+
+  /** The phone id of a LID without the device part. */
+  private async phoneJidOfLid(lid: string): Promise<string | null> {
+    const phoneJid = await this.resolvePhoneJidForLid(lid);
+    return phoneJid ? jidNormalizedUser(phoneJid) : null;
   }
 
   /**
