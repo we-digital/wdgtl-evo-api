@@ -10,6 +10,7 @@ import {
   InboundTerminalReason,
   InboundTerminalState,
 } from './chatwoot-inbound-queue';
+import { isPhoneOnly } from './chatwoot-message-kinds';
 
 // Settled rows (delivered, ignored, already in Chatwoot) are kept this long for
 // diagnosis and duplicate suppression, then deleted. Failed rows stay for recovery.
@@ -37,12 +38,19 @@ export class ChatwootInboundPrismaStore implements InboundStore {
     const stored = await this.rows.upsert({ where: { id: item.id }, create: item, update: {} });
     // An 'ignored' row only proves its own frozen payload carried no content
     // (e.g. a sender-key-only copy). Different content under the same key reopens it.
-    if (stored.state !== 'ignored' || stored.payloadHash === item.payloadHash) return stored;
+    // The same goes for a line "only visible on the phone" that waits while the message itself comes after all.
+    const line = ['pending', 'history_pending'].includes(stored.state) && isPhoneOnly(stored.payload);
+    if ((stored.state !== 'ignored' && !line) || stored.payloadHash === item.payloadHash) return stored;
     // Rows admitted before the ledger stored base64 bytes hash the same source
     // differently: compare in the stored encoding before reopening.
     if (inboundLedgerPayloadIntact(canonicalInboundBody(stored.payload), item.payloadHash)) return stored;
     const reopened = await this.rows.updateMany({
-      where: { id: item.id, state: 'ignored', payloadHash: stored.payloadHash },
+      where: {
+        id: item.id,
+        state: stored.state,
+        payloadHash: stored.payloadHash,
+        ...(line ? { leaseOwner: null } : {}),
+      },
       data: {
         payload: item.payload,
         payloadHash: item.payloadHash,

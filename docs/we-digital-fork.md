@@ -1626,6 +1626,29 @@ old rule; `whatsapp_group_read_unstored` counts receipts with such names (`store
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
 
+## Late messages whatever the history import says (task 116)
+
+A message that reaches EVO late (restart, offline, outage) goes to Chatwoot through the history lane: original time, no
+automatic answer. Before, it got an entry only with `importMessages` on and `daysLimitImportMessages` above 0, and a
+history package (`messaging-history.set`) of a number at 0 days was dropped before EVO stored it (d-acc-284 lost 8
+messages of the WhatsApp outage of 2026-12-14). `chatwoot-late-message.ts` alone decides it now:
+
+- import on with days: as before, by the days;
+- import off or 0 days: sent after the number's first connection, at most 24 h before the last known connection, and
+  stored by EVO for the first time. So stored history never comes in, also not when a number gets a Chatwoot connection
+  later. What is older than these 24 h gets no entry, a log line (`chatwoot_late_message_left_out`, count only) and is
+  named by the nightly comparison.
+
+`NumberLinks` keeps the first and the last connection of each number in the cache (`numberLinks:chatwoot`, every minute
+while connected). A number from before this was recorded starts from `createdAt` and `updatedAt` of its tables.
+
+The entry of a live message whose first try failed is made again together with the stored message, in one transaction
+(`storeWithEntry`); before, EVO only wrote `chatwoot_ingress_forward_failed` and stored the message without one. Late
+messages are tried three times.
+
+Files to keep on an upstream merge: `chatwoot-late-message.ts`, `persistReceivedHistory`, `deliverQueuedHistory`,
+`syncStoredHistoryRecoveryBatch` (only with `historyIngress`), `messages.upsert`, `messaging-history.set`.
+
 ## Nightly comparison with Chatwoot (task 116)
 
 `chatwoot-daily-compare.ts` checks once a night, at `CHATWOOT_DAILY_COMPARE_AT` (UTC, default `18:00`), whether the
@@ -1657,6 +1680,9 @@ Every read goes by index, without message texts except for the messages in quest
 them. The run waits while a session waits for a lock or more than 10 are active, and ends after 20 minutes or two reads
 over 1 s, or at 150,000 messages. Nothing is written before all numbers are compared. A run that ended early starts from
 the same place the next night.
+
+All numbers are compared, one without history import from its first connection on (`beforeFirstConnection` counts what is
+older). `skipped` in `chatwoot_daily_compare_done` names each number that is not compared, with the reason.
 
 Log events: `chatwoot_daily_compare` per number (counts, and chat number, time, kind and reason for what needs a
 person) and `chatwoot_daily_compare_done`. No texts, names, phone numbers or WhatsApp ids. It does not see messages

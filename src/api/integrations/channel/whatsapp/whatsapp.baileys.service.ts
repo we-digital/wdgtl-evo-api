@@ -80,6 +80,7 @@ import {
   shouldEnrichChatwootContacts,
   shouldForwardChatwootMessageUpsert,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-sync';
+import { storeWithEntry } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-history-ingress';
 import { toCanonicalHistoryJid } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-history-sync';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
 import { isNativeRetransmission } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-native-source';
@@ -87,6 +88,8 @@ import {
   compactChatwootIngressContext,
   mergeChatwootIngressContext,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-ingress-scope';
+import { tryAgain } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-late-message';
+import { isPhoneOnly } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import {
   isUsableArchiveMessageKey,
   resolveArchiveChatJid,
@@ -612,6 +615,10 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection === 'open') {
+      if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled)
+        await this.chatwootService.numberLinks
+          .opened(this.instanceId)
+          .catch((error) => this.logger.error(`Connection time not noted: ${error?.name || 'Error'}`));
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       const currentOwnerJid = jidNormalizedUser(this.instance.wuid);
       this.instance.ownerJid = currentOwnerJid;
@@ -1493,10 +1500,16 @@ export class BaileysStartupService extends ChannelStartupService {
         let timestampLimitToImport = null;
 
         if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) {
-          const daysLimitToImport = this.localChatwoot?.enabled ? this.localChatwoot.daysLimitImportMessages : 1000;
+          const daysLimitToImport = Number(
+            this.localChatwoot?.enabled ? (this.localChatwoot.daysLimitImportMessages ?? 0) : 1000,
+          );
 
           const date = new Date();
-          timestampLimitToImport = new Date(date.setDate(date.getDate() - daysLimitToImport)).getTime() / 1000;
+          // Messages of a break come in this package too, whatever the import takes.
+          timestampLimitToImport = Math.min(
+            new Date(date.setDate(date.getDate() - daysLimitToImport)).getTime() / 1000,
+            this.localChatwoot?.enabled ? await this.chatwootService.lateMessagesSince(instance) : Infinity,
+          );
 
           const maxBatchTimestamp = messages.reduce(
             (max, message) => Math.max(max, Number(message.messageTimestamp)),
@@ -1573,7 +1586,8 @@ export class BaileysStartupService extends ChannelStartupService {
         }
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
-          messagesRaw = await this.chatwootService.persistReceivedHistory(instance, messagesRaw);
+          const received = messagesRaw;
+          messagesRaw = await tryAgain(() => this.chatwootService.persistReceivedHistory(instance, received));
         }
 
         this.sendDataWebhook(Events.MESSAGES_SET, messagesRaw, true, undefined, { isLatest, progress });
@@ -1757,9 +1771,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
           const messageRaw = this.prepareMessage(received);
           if (type === 'append' && this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
-            const saved = await this.chatwootService.persistReceivedHistory(
-              { instanceName: this.instance.name, instanceId: this.instanceId },
-              [messageRaw],
+            const saved = await tryAgain(() =>
+              this.chatwootService.persistReceivedHistory(
+                { instanceName: this.instance.name, instanceId: this.instanceId },
+                [messageRaw],
+              ),
             );
             if (
               this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE &&
@@ -1785,6 +1801,16 @@ export class BaileysStartupService extends ChannelStartupService {
                 await this.retainNativeMessageMedia(received, messageRaw, sources[0]);
             }
             if (saved.length) this.sendDataWebhook(Events.MESSAGES_SET, saved);
+            else if (await this.isStoredPhoneOnly(messageRaw))
+              void this.chatwootService
+                .replacePhoneOnly(
+                  { instanceName: this.instance.name, instanceId: this.instanceId },
+                  messageRaw,
+                  [5_000, 60_000],
+                )
+                .catch((error) =>
+                  this.logger.error(`Line of a phone-only message not replaced: ${error?.name || 'Error'}`),
+                );
             continue;
           }
 
@@ -1918,6 +1944,7 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           let chatwootDelivery: Promise<any> | null = null;
+          let entryFailed = false;
           let deliveryStartedAt = 0;
           const logForwardFailure = (error: any) =>
             this.logger.error(
@@ -1944,6 +1971,7 @@ export class BaileysStartupService extends ChannelStartupService {
               )
               .catch((error) => {
                 logForwardFailure(error);
+                entryFailed = true;
                 return null;
               });
             chatwootDelivery = admitted?.delivery ?? null;
@@ -2051,7 +2079,23 @@ export class BaileysStartupService extends ChannelStartupService {
               } else if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
                 // eslint-disable-next-line @typescript-eslint/no-unused-vars
                 const { pollUpdates, ...messageData } = messageRaw;
-                const msg = await this.prismaRepository.message.create({ data: messageData });
+                // The entry that failed above, now together with the message. The queue delivers it like any live message.
+                const entry =
+                  chatwootDelivery || entryFailed
+                    ? await tryAgain(() =>
+                        this.chatwootService.entryWithRow(
+                          { instanceName: this.instance.name, instanceId: this.instanceId },
+                          messageRaw,
+                          entryFailed,
+                        ),
+                      ).catch((error): null => {
+                        logForwardFailure(error);
+                        return null;
+                      })
+                    : null;
+                const msg = entry
+                  ? await tryAgain(() => storeWithEntry(this.prismaRepository, messageData, entry))
+                  : await this.prismaRepository.message.create({ data: messageData });
                 nativeRowId = msg.id;
                 if (chatwootDelivery && !msg.chatwootMessageId) {
                   // Chatwoot may have answered while this row waited for its chat.
@@ -6292,6 +6336,24 @@ export class BaileysStartupService extends ChannelStartupService {
       take: 3,
     });
     return isNativeRetransmission(existing, messageRaw);
+  }
+
+  // This message was stored before as one that only the phone shows, and now it came itself.
+  private async isStoredPhoneOnly(messageRaw: any): Promise<boolean> {
+    if (isPhoneOnly(messageRaw)) return false;
+    const { id, remoteJid, fromMe } = messageRaw.key;
+    const row = await this.prismaRepository.message.findFirst({
+      where: {
+        instanceId: this.instanceId,
+        AND: [
+          { key: { path: ['id'], equals: id } },
+          { key: { path: ['remoteJid'], equals: remoteJid } },
+          { key: { path: ['fromMe'], equals: fromMe } },
+        ],
+      },
+      select: { messageType: true },
+    });
+    return row?.messageType === 'placeholderMessage';
   }
 
   // Any native row of this exact WhatsApp key (all content types).

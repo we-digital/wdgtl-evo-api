@@ -65,7 +65,8 @@ import {
   inboundPresentUnverifiedClasses,
   inboundReceiverHttpError,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-receiver-errors';
-import { kindArrivedSoon, messageKindAsText, messageKindText } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
+import { isPhoneOnly, kindArrivedSoon, messageKindAsText, messageKindText, phoneOnlyReplacement } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
+import { lateSince, lateVerdict, mayGoHistoryWay } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-late-message';
 import { extractWhatsappReplyStanzaId } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-reply-context';
 
 import { requireTrustedChatwootUrl } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-trusted-egress';
@@ -81,6 +82,9 @@ function literalService() {
     'isDurableInboundBody',
     'isDurableLiveBody',
     'persistReceivedHistory',
+    'entryWithRow',
+    'replacePhoneOnly',
+    'lateMessagesSince',
     'inboundRecord',
     'inboundProviderFingerprint',
     'deliverQueuedInbound',
@@ -102,6 +106,7 @@ function literalService() {
     busInstanceEnabled: () => false,
     BUS_CAPTURE_CONVERSATION: -1,
     kindArrivedSoon, messageKindAsText, messageKindText,
+    isPhoneOnly, phoneOnlyReplacement, tryAgain: (run: any) => run(), lateSince, lateVerdict, mayGoHistoryWay, chatwootIgnoresJid: () => false,
     module: { exports: undefined as any },
     historyRecoveryDestination: () => ({ destinationKey: "synthetic-destination" }),
     Buffer,
@@ -162,6 +167,8 @@ function literalService() {
   vm.runInNewContext(js, context);
   const service = new context.module.exports();
   service.testAxios = context.axios;
+  service.numberLinks = { get: async () => null };
+  service.logger = { info() {}, warn() {}, error() {} };
   return service;
 }
 function fixture() {
@@ -1171,6 +1178,157 @@ test('native history capture keeps source-only records outside import window and
 });
 
 
+for (const settings of [
+  { importMessages: false, daysLimitImportMessages: 4500 },
+  { importMessages: true, daysLimitImportMessages: 0 },
+])
+  test(`a number with ${JSON.stringify(settings)}: a late message is stored, gets its entry and is delivered; old history is not`, async () => {
+    const f = fixture();
+    const now = Math.floor(Date.now() / 1000);
+    const hour = 3600;
+    const native: any[] = [{ ...f.native, id: 'known', key: { ...f.native.key, id: 'KNOWN' } }];
+    const entries: any[] = [];
+    const warned: any[] = [];
+    Object.assign(f.provider, settings, { ignoreJids: [] });
+    f.service.logger = { info() {}, error() {}, warn: (line: string) => warned.push(JSON.parse(line)) };
+    f.service.configService = { get: () => ({ ENABLED: true }) };
+    f.service.getProvider = async () => f.provider;
+    f.service.numberLinks = {
+      get: async () => ({ firstAt: now - 900 * hour, resumeFrom: now - 3 * hour, lastAt: now, openedAt: now }),
+    };
+    f.service.prismaRepository.$transaction = async (run: any) =>
+      run({
+        message: { findMany: async () => native.map(({ key }) => ({ key })), createMany: async ({ data }: any) => native.push(...data) },
+        chatwootInboundDelivery: { createMany: async ({ data }: any) => entries.push(...data) },
+      });
+    const row = (id: string, hours: number) => ({
+      ...f.native,
+      id: 'native-' + id,
+      key: { ...f.native.key, id },
+      messageTimestamp: now - hours * hour,
+    });
+    // LATE: during the break. KNOWN: EVO had it already. EDGE: long before the break. OLD: before the first connection.
+    const all = [row('LATE', 2), row('KNOWN', 2), row('EDGE', 40), row('OLD', 901)];
+    await f.service.persistReceivedHistory({ instanceId: 'one', instanceName: 'one' }, all);
+    assert.equal(native.length, 4);
+    assert.deepEqual(entries.map((item) => [item.sourceId, item.state]), [['WAID:LATE', 'history_pending']]);
+    assert.deepEqual(warned.map(({ event, count }) => [event, count]), [['chatwoot_late_message_left_out', 1]]);
+    assert.equal(await f.service.lateMessagesSince({ instanceId: 'one' }), now - 27 * hour);
+
+    const stored = native.find(({ key }) => key.id === 'LATE');
+    f.service.prismaRepository.message.findMany = async () => [stored];
+    f.service.getStoredHistoryRecoveryInbox = async () => ({ id: 42 });
+    f.service.syncStoredHistoryRecoveryBatch = async (_: any, batch: any, fromQueue: boolean) => {
+      assert.equal(fromQueue, true);
+      assert.equal(batch.messages[0].message.messageTimestamp, now - 2 * hour);
+      return {
+        skippedMessages: 0,
+        placeholderMessages: 0,
+        outcomes: [{ sourceId: 'WAID:LATE', status: 'imported' }],
+        nativeBindings: [{ sourceId: 'WAID:LATE', status: 'bound', messageId: 9, conversationId: 77 }],
+      };
+    };
+    f.service.verifyQueuedHistoryDestination = async () => undefined;
+    f.service.prismaRepository.message.findUnique = async () => ({
+      ...stored,
+      chatwootMessageId: 9,
+      chatwootInboxId: 42,
+      chatwootConversationId: 77,
+    });
+    const item = { ...entries[0], instanceName: 'one', leaseOwner: 'lease' };
+    f.service.prismaRepository.instance = { findUnique: async () => ({ name: 'one' }) };
+    f.service.inboundStore.bindInbox = async () => true;
+    assert.equal((await f.service.deliverQueuedInbound(item)).id, 9);
+    if (!settings.importMessages) {
+      f.service.numberLinks = { get: async () => null };
+      await assert.rejects(f.service.deliverQueuedInbound(item), /InboundRouteNotReady/);
+    }
+  });
+
+test('p-legal-312: no stored history comes in, neither without a Chatwoot connection nor when it gets one with the import off', async () => {
+  const service = literalService();
+  const native: any[] = [];
+  const entries: any[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  let provider: any = null;
+  service.configService = { get: () => ({ ENABLED: true }) };
+  service.getProvider = async () => provider;
+  service.prismaRepository = {
+    setting: { findUnique: async () => null },
+    $transaction: async (run: any) =>
+      run({
+        message: { findMany: async () => native.map(({ key }) => ({ key })), createMany: async ({ data }: any) => native.push(...data) },
+        chatwootInboundDelivery: { createMany: async ({ data }: any) => entries.push(...data) },
+      }),
+  };
+  const row = (id: string, hours: number) => ({
+    instanceId: 'one',
+    key: { id, remoteJid: '10000000002@s.whatsapp.net', fromMe: false },
+    messageType: 'conversation',
+    message: { conversation: 'Synthetic' },
+    messageTimestamp: now - hours * 3600,
+  });
+  const send = (rows: any[]) => service.persistReceivedHistory({ instanceId: 'one', instanceName: 'synthetic' }, rows);
+  const history = [row('a', 1), row('b', 50), row('c', 5000)];
+  await send(history);
+  assert.deepEqual([native.length, entries.length], [3, 0]);
+  // Connected to Chatwoot now: the phone sends its whole history once more, with messages EVO never had.
+  provider = { id: 'route', instanceId: 'one', accountId: '1', enabled: true, importMessages: false, ignoreJids: [] };
+  service.numberLinks = { get: async () => ({ firstAt: now - 60, resumeFrom: now - 60, lastAt: now, openedAt: now - 60 }) };
+  await send([...history, row('d', 2), row('e', 4000)]);
+  assert.deepEqual([native.length, entries.length], [5, 0]);
+});
+
+test('the entry of a live message whose first try failed waits for the live lane', async () => {
+  const f = fixture();
+  f.service.getProvider = async () => f.provider;
+  const entry = await f.service.entryWithRow({ instanceId: 'one', instanceName: 'one' }, f.native, true);
+  assert.deepEqual([entry.state, entry.sourceId, entry.attempts], ['pending', 'WAID:A', 0]);
+  assert.equal(await f.service.entryWithRow({ instanceId: 'one', instanceName: 'one' }, { ...f.native, message: {}, messageType: 'unknown' }, true), null);
+});
+
+test('a message only the phone shows: from a client a normal entry, our own goes silently and opens no chat', async () => {
+  const f = fixture();
+  f.service.getProvider = async () => f.provider;
+  const to = { instanceId: 'one', instanceName: 'one' };
+  const now = Math.floor(Date.now() / 1000);
+  const line = (fromMe: boolean, hours = 0) => ({
+    ...f.native,
+    key: { ...f.native.key, fromMe },
+    messageType: 'placeholderMessage',
+    message: { placeholderMessage: { type: 0 } },
+    messageTimestamp: now - hours * 3600,
+  });
+  assert.equal(await f.service.entryWithRow(to, line(false), false), null);
+  assert.equal((await f.service.entryWithRow(to, line(false), true)).state, 'pending');
+  const own = await f.service.entryWithRow(to, line(true), false);
+  assert.equal(own.state, 'history_pending');
+  assert.equal(await f.service.entryWithRow(to, line(true, 25), false), null);
+  assert.equal(await f.service.entryWithRow(to, line(false, 25), true), null);
+
+  (f.provider as any).importMessages = true;
+  f.service.prismaRepository.message.findMany = async () => [line(true)];
+  f.service.prismaRepository.instance = { findUnique: async () => ({ name: 'one' }) };
+  f.service.getStoredHistoryRecoveryInbox = async () => ({ id: 42 });
+  f.service.inboundStore.bindInbox = async () => true;
+  let asked: any[] = [];
+  f.service.pgClient = { query: async (_: string, values: any[]) => ((asked = values), { rows: [] }) };
+  f.service.syncStoredHistoryRecoveryBatch = async () => assert.fail('no chat, no write');
+  await assert.rejects(f.service.deliverQueuedInbound({ ...own, instanceName: 'one', leaseOwner: 'lease' }), /InboundHistoryRouteIgnored/);
+  assert.equal(asked[1], 42);
+});
+
+test('the message itself takes the place of the line, once; a file without a caption leaves it', async () => {
+  const f = fixture();
+  const edits: any[] = [];
+  f.service.eventWhatsapp = async (event: string, _: any, body: any) => edits.push([event, body.key.id, body.text]);
+  const to = { instanceId: 'one', instanceName: 'one' };
+  await f.service.replacePhoneOnly(to, { key: f.native.key, message: { conversation: 'Synthetic *text*' } });
+  await f.service.replacePhoneOnly(to, { key: f.native.key, message: { audioMessage: {} } });
+  await f.service.replacePhoneOnly(to, { key: f.native.key, message: { placeholderMessage: { type: 0 } } });
+  assert.deepEqual(edits, [['messages.edit', 'A', 'Synthetic **text**']]);
+});
+
 test('polls and company messages that arrive late get an entry, old ones from an import do not', async () => {
   const service = literalService();
   const intents: any[] = [];
@@ -1197,12 +1355,13 @@ test('polls and company messages that arrive late get an entry, old ones from an
     row('template', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 1),
     row('oldtemplate', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 25),
     row('invite', 'groupInviteMessage', { groupName: 'Trip' }, 1),
-    row('list', 'placeholderMessage', {}, 1),
+    row('line', 'placeholderMessage', { type: 0 }, 23),
+    row('oldline', 'placeholderMessage', { type: 0 }, 25),
     { ...row('oldtext', 'conversation', '', 25), message: { conversation: 'text' } },
   ]);
   assert.deepEqual(
     intents.map((item) => [item.sourceId, item.state]),
-    ['poll', 'template', 'invite', 'oldtext'].map((id) => ['WAID:' + id, 'history_pending']),
+    ['poll', 'template', 'invite', 'line', 'oldtext'].map((id) => ['WAID:' + id, 'history_pending']),
   );
 });
 

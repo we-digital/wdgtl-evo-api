@@ -81,22 +81,15 @@ export function inboundHistoryRetryDelayMs(attempts: number): number {
   return Math.min(INBOUND_HISTORY_RETRY_MAX_MS, INBOUND_RETRY_STEADY_MS * 2 ** Math.min(doublings, 10));
 }
 
-// Message types Chatwoot cannot render (owner decision 2026-11-11): they are
-// not delivered. Since 2026-12-17 the MESSAGE_KINDS are shown as text; whoever
-// makes a history entry takes them only when they arrived within a day
-// (kindArrivedSoon), so that an import brings back nothing old by itself.
-// The row is closed at once as ignored with this reason, never
-// retried, so it holds no slot and never shows up as a failure.
-export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set(['placeholderMessage']);
+// Since 2026-12-17 the MESSAGE_KINDS are shown as text; whoever makes a history
+// entry takes them only when they arrived within a day (kindArrivedSoon), so that
+// an import brings back nothing old by itself. The recovery tools close such an
+// old row as ignored with this reason.
 export const INBOUND_UNSUPPORTED_SKIPPED = 'InboundUnsupportedTypeSkipped';
 
-export function inboundTypeSkipped(item: { payload: any }): boolean {
-  return INBOUND_UNSUPPORTED_TYPES.has(item.payload?.messageType);
-}
-
-/** A kind that the recovery tools and the nightly comparison leave alone: never shown, or old when it arrived. */
+/** A kind that the recovery tools and the nightly comparison leave alone: old when it arrived. */
 export function inboundTypeUnsupported(body: Record<string, any>, arrivedMs: number): boolean {
-  if (messageKindText(body.message) === undefined) return INBOUND_UNSUPPORTED_TYPES.has(body.messageType);
+  if (messageKindText(body.message) === undefined) return false;
   return body.status === 'EDITED' || !kindArrivedSoon(body.messageTimestamp, arrivedMs);
 }
 
@@ -499,7 +492,6 @@ export class ChatwootInboundQueue {
     );
     heartbeat.unref?.();
     try {
-      if (inboundTypeSkipped(item)) throw new Error(INBOUND_UNSUPPORTED_SKIPPED);
       const ack = await this.deliver({ ...item, leaseOwner: this.owner });
       if ((ack as unknown) === INBOUND_BUS_PUBLISHED) {
         // Handed to the bus: Chatwoot's outcome confirms the row; the poller
