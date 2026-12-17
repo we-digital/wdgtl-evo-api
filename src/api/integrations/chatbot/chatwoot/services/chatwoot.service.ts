@@ -80,6 +80,7 @@ import {
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-read';
 import { extractChatwootContacts } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-contact-sync';
 import {
+  DAILY_COMPARE_CACHE,
   DAILY_COMPARE_KEY,
   dailyCompareReads,
   isCompareState,
@@ -341,6 +342,7 @@ import {
   OutboundMessageProvenance,
 } from '@api/types/outbound-provenance';
 import { Events } from '@api/types/wa.types';
+import { CacheEngine } from '@cache/cacheengine';
 import { redisClient } from '@cache/rediscache.client';
 import { CacheConf, Chatwoot, ConfigService, Database, HttpServer } from '@config/env.config';
 import { Logger } from '@config/logger.config';
@@ -716,11 +718,15 @@ export class ChatwootService {
   private dailyCompareTimer: NodeJS.Timeout | null = null;
 
   private async compareWithChatwoot() {
+    const cache = new CacheService(new CacheEngine(this.configService, DAILY_COMPARE_CACHE).getEngine());
     const mode = async () => {
-      const value = await this.cache.hGet(DAILY_COMPARE_KEY, 'mode');
+      const value = await cache.hGet(DAILY_COMPARE_KEY, 'mode');
       return isDailyCompareMode(value) ? value : 'off';
     };
-    if ((await mode()) === 'off' || !this.isImportHistoryAvailable()) return;
+    if ((await mode()) === 'off' || !this.isImportHistoryAvailable()) {
+      this.logger.info(JSON.stringify({ event: 'chatwoot_daily_compare_off' }));
+      return;
+    }
     const gaps = prismaNativeGapReader(this.prismaRepository);
     await runDailyCompare({
       ...dailyCompareReads(this.prismaRepository, () => postgresClient.getChatwootConnection()),
@@ -728,10 +734,10 @@ export class ChatwootService {
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       mode,
       state: async () => {
-        const value = await this.cache.hGet(DAILY_COMPARE_KEY, 'state');
+        const value = await cache.hGet(DAILY_COMPARE_KEY, 'state');
         return isCompareState(value) ? value : null;
       },
-      saveState: (state) => this.cache.hSet(DAILY_COMPARE_KEY, 'state', state),
+      saveState: (state) => cache.hSet(DAILY_COMPARE_KEY, 'state', state),
       routes: () => gaps.routes(),
       bodies: gaps.bodies,
       outboundIds: gaps.chatwootOutboundIds,

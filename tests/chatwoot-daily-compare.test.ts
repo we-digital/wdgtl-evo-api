@@ -99,6 +99,7 @@ interface World {
   carried?: string[];
   chatFails?: boolean;
   requeueFails?: boolean;
+  inbox?: number | null;
   limits?: typeof DAILY_COMPARE;
   busyTimes?: number;
   waiting?: number;
@@ -134,6 +135,7 @@ async function run(world: World) {
     },
     busy: async () => busy-- > 0,
     routes: () => read(world.routes ?? [route()]),
+    inboxOf: () => read(world.inbox === undefined ? 7 : world.inbox),
     index: (from, until) => {
       calls.ranges.push([from, until]);
       const light = rows
@@ -210,6 +212,15 @@ test('a message without an entry goes the silent way and is confirmed', async ()
   assert.equal(written[0].id, inboundDeliveryId('inst-1', lost));
   assert.deepEqual([result.missing, result.handedOver, result.putBack, result.unusual], [1, 1, 1, 0]);
   assert.equal(numbers[0].missingFromClients, 1);
+});
+
+test('a quiet number without any linked message: the inbox is found by its name', async () => {
+  const found = await run({ rows: [missing('LOST')] });
+  assert.deepEqual([found.numbers[0].inboxId, found.numbers[0].missing, found.written.length], [7, 1, 1]);
+  const there = await run({ rows: [missing('THERE')], inChatwoot: ['THERE'] });
+  assert.deepEqual([there.numbers[0].missing, there.written.length], [0, 0]);
+  const none = await run({ rows: [missing('LOST')], inbox: null });
+  assert.deepEqual([none.numbers[0].items[0].reason, none.written.length], ['inbox_unknown', 0]);
 });
 
 test('report only: the same message is named and nothing is written', async () => {

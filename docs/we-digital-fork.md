@@ -1602,7 +1602,7 @@ messages EVO stored are also in Chatwoot. It is off until a mode is set in the c
 read and every write, so a change works at once, without a restart:
 
 ```
-HSET <CACHE_REDIS_PREFIX_KEY>:ChatwootService:chatwoot:dailyCompare mode '"\"report\""'    # only looks and reports
+HSET <CACHE_REDIS_PREFIX_KEY>:dailyCompare:chatwoot mode '"\"report\""'    # only looks and reports
 HSET ... mode '"\"repair\""'                                                             # also puts missing messages back
 HSET ... mode '"\"off\""'
 ```

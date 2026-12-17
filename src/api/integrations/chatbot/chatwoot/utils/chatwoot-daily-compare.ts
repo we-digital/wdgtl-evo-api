@@ -19,7 +19,9 @@ import { predictRecovery, RecoveryRow, RecoveryWriter } from './chatwoot-inbound
 // may have deleted the chat), and everything of a number with too many missing messages.
 
 export type DailyCompareMode = 'off' | 'report' | 'repair';
-export const DAILY_COMPARE_KEY = 'chatwoot:dailyCompare';
+// Its own cache name: the one of ChatwootService is the class name, which minify changes with every build.
+export const DAILY_COMPARE_CACHE = 'dailyCompare';
+export const DAILY_COMPARE_KEY = 'chatwoot';
 
 const HOUR = 3_600_000;
 export const DAILY_COMPARE = {
@@ -66,6 +68,7 @@ export interface DailyCompareDeps {
   saveState(state: CompareState): Promise<void>;
   busy(): Promise<boolean>;
   routes(): Promise<NativeGapRoute[]>;
+  inboxOf(provider: NativeGapRoute['provider']): Promise<number | null>; // by its name, as everywhere in EVO
   /** Light rows by arrival: no message contents. */
   index(from: number, until: number, limit: number): Promise<CompareIndexRow[]>;
   indexOf(ids: string[]): Promise<CompareIndexRow[]>;
@@ -342,6 +345,11 @@ async function compareNumber(
     else if (prediction === 'blocked_ambiguous') candidates.push({ found, native, blocked: 'several_copies' });
     else notShown++;
   }
+  // A quiet number: none of its messages in this time has a link to read the inbox from.
+  if (candidates.length && !inbox) {
+    const id = await ask(() => deps.inboxOf(route.provider));
+    if (id !== null) inbox = { id, at: 0 };
+  }
   if (candidates.length && !inbox) {
     unusual.push(...candidates.map(({ found }) => ({ found, reason: 'inbox_unknown' })));
     candidates = [];
@@ -525,6 +533,13 @@ export function dailyCompareReads(prisma: any, chatwoot: () => Pool) {
         peer,
       );
       return rows[0]?.chat ?? null;
+    },
+    async inboxOf(provider: NativeGapRoute['provider']): Promise<number | null> {
+      const { rows } = await chatwoot().query('SELECT id FROM inboxes WHERE account_id = $1 AND name = $2 LIMIT 2', [
+        Number(provider.accountId),
+        provider.nameInbox,
+      ]);
+      return rows.length === 1 ? Number(rows[0].id) : null;
     },
     async chatwootMessageIds(ids: number[]) {
       const { rows } = await chatwoot().query('SELECT id FROM messages WHERE id = ANY($1::bigint[])', [ids]);
