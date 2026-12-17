@@ -1,0 +1,138 @@
+// WhatsApp message kinds that are not plain text or a file, as readable text for
+// Chatwoot (owner decision 2026-12-17: every message is visible there).
+type Value = Record<string, any>;
+
+// Written by a company's system, not by a person: in the chat, but not unread.
+const COMPANY_KINDS = ['templateMessage', 'buttonsMessage', 'interactiveMessage'];
+const CLIENT_KINDS = [
+  'groupInviteMessage',
+  'pollCreationMessage',
+  'pollCreationMessageV2',
+  'pollCreationMessageV3',
+  'productMessage',
+  'orderMessage',
+  'lottieStickerMessage',
+];
+
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+const lines = (...parts: unknown[]): string | undefined => parts.map(text).filter(Boolean).join('\n') || undefined;
+const titled = (title: string, ...parts: unknown[]) => lines(`*${title}*`, ...parts);
+const list = (value: unknown): Value[] =>
+  Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : [];
+
+// WhatsApp sends prices multiplied by 1000, as a number or as a Long.
+function price(value: any, currency: unknown): string {
+  const amount =
+    value && typeof value === 'object' ? (value.high || 0) * 4294967296 + ((value.low || 0) >>> 0) : Number(value);
+  if (value === null || value === undefined || !Number.isFinite(amount) || amount <= 0) return '';
+  return `${(amount / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${text(currency)}`.trim();
+}
+
+const button = (label: unknown, target?: unknown) =>
+  text(label) ? `[${text(label)}]${text(target) ? ` ${text(target)}` : ''}` : '';
+
+function flowButtons(flow: Value | undefined): string[] {
+  return list(flow?.buttons).map((item) => {
+    try {
+      const params = JSON.parse(item.buttonParamsJson);
+      return button(params?.display_text, params?.url ?? params?.phone_number);
+    } catch {
+      return '';
+    }
+  });
+}
+
+function interactive(value: Value): string | undefined {
+  return lines(
+    value.header?.title,
+    value.header?.subtitle,
+    value.body?.text,
+    value.footer?.text,
+    ...flowButtons(value.nativeFlowMessage),
+    ...list(value.carouselMessage?.cards).map((card) => interactive(card)),
+  );
+}
+
+function template(value: Value): string | undefined {
+  const filled = value.hydratedTemplate ?? value.hydratedFourRowTemplate;
+  if (!filled) return value.interactiveMessageTemplate ? interactive(value.interactiveMessageTemplate) : undefined;
+  return lines(
+    filled.hydratedTitleText,
+    filled.hydratedContentText,
+    filled.hydratedFooterText,
+    ...list(filled.hydratedButtons).map(({ quickReplyButton, urlButton, callButton }) =>
+      button((quickReplyButton ?? urlButton ?? callButton)?.displayText, urlButton?.url ?? callButton?.phoneNumber),
+    ),
+  );
+}
+
+const poll = (value: Value) =>
+  titled(
+    'Poll',
+    value.name,
+    ...list(value.options).map((option) => (text(option.optionName) ? `- ${text(option.optionName)}` : '')),
+  );
+
+const render: Record<string, (value: Value) => string | undefined> = {
+  templateMessage: (value) => template(value) ?? 'Company message without text',
+  interactiveMessage: (value) => interactive(value) ?? 'Company message without text',
+  buttonsMessage: (value) =>
+    lines(
+      value.text,
+      value.contentText,
+      value.footerText,
+      ...list(value.buttons).map((item) => button(item.buttonText?.displayText)),
+    ) ?? 'Company message without text',
+  // The code of an invitation sent as a message works only inside WhatsApp: it is not a chat.whatsapp.com link.
+  groupInviteMessage: (value) => titled('Invitation to a WhatsApp group', value.groupName, value.caption),
+  pollCreationMessage: poll,
+  pollCreationMessageV2: poll,
+  pollCreationMessageV3: poll,
+  productMessage: (value) =>
+    titled(
+      'Product',
+      value.product?.title,
+      price(value.product?.priceAmount1000, value.product?.currencyCode),
+      value.product?.description,
+      value.product?.url,
+      value.body,
+      value.footer,
+    ),
+  orderMessage: (value) =>
+    titled(
+      'Order',
+      value.orderTitle,
+      Number(value.itemCount) > 0 ? `Items: ${Number(value.itemCount)}` : '',
+      price(value.totalAmount1000, value.totalCurrencyCode),
+      value.message,
+    ),
+  lottieStickerMessage: () => 'Animated sticker',
+};
+
+/** Every kind that has a text here. */
+export const MESSAGE_KINDS: ReadonlySet<string> = new Set([...COMPANY_KINDS, ...CLIENT_KINDS]);
+
+// Disappearing-message chats wrap the message once more.
+const unwrap = (message: any) => message?.ephemeralMessage?.message ?? message;
+
+function kindOf(wrapped: any): string | undefined {
+  const message = unwrap(wrapped);
+  if (!message || typeof message !== 'object') return undefined;
+  return [...MESSAGE_KINDS].find((kind) => message[kind] && typeof message[kind] === 'object');
+}
+
+/** Readable text of such a message; undefined for every other kind. */
+export function messageKindText(message: any): string | undefined {
+  const kind = kindOf(message);
+  return kind ? render[kind](unwrap(message)[kind]) : undefined;
+}
+
+/**
+ * Marks for Chatwoot (Messages::ProviderNotice): nothing automatic may answer
+ * these kinds, and a company's message makes no chat unread.
+ */
+export function messageKindMarks(message: any): { no_auto_reply?: true; quiet?: true } {
+  const kind = kindOf(message);
+  if (!kind) return {};
+  return { no_auto_reply: true, ...(COMPANY_KINDS.includes(kind) ? { quiet: true as const } : {}) };
+}

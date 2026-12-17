@@ -214,6 +214,7 @@ import {
   unwrapChatwootPayload,
   updateChatwootMessageJson,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-api';
+import { messageKindMarks, messageKindText } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import { reconcileNativeEventBinding } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-native-event-binding';
 import {
   resolveNativeChatProbeId,
@@ -2980,6 +2981,7 @@ export class ChatwootService {
         ...attributes.we_digital_ingress,
         source_payload_sha256: messageBody?.key && messageBody?.message ? inboundPayloadHash(messageBody) : null,
         ...(origin ? { origin } : {}),
+        ...messageKindMarks(messageBody?.message),
       },
     };
   }
@@ -6698,7 +6700,7 @@ export class ChatwootService {
       remoteJid: body?.key?.remoteJid,
       fromMe: body?.key?.fromMe,
     });
-    if (!deliveryKey || !this.isDurableInboundBody(body) || isInboundTransportOnly(body))
+    if (!deliveryKey || !this.isDurableLiveBody(body) || isInboundTransportOnly(body))
       return { delivery: this.eventWhatsapp(event, instance, body) };
     const provider = await this.getProvider(instance);
     if (!provider?.enabled) return { delivery: Promise.resolve(null) };
@@ -6731,7 +6733,7 @@ export class ChatwootService {
     });
     if (!deliveryKey) return this.processWhatsappEvent(event, instance, body);
 
-    if (!this.isDurableInboundBody(body))
+    if (!this.isDurableLiveBody(body))
       return this.inboundDeliveryFence.run(deliveryKey, () => this.processWhatsappEvent(event, instance, body));
     // Sender-key-only transport copies are not messages; nothing to deliver.
     if (isInboundTransportOnly(body)) return null;
@@ -6842,6 +6844,18 @@ export class ChatwootService {
       leaseExpiresAt: null,
       result: null,
     };
+  }
+
+  // A live message: the ordinary ones, and the kinds shown as text.
+  private isDurableLiveBody(body: any): boolean {
+    return (
+      this.isDurableInboundBody(body) ||
+      (typeof body?.key?.fromMe === 'boolean' &&
+        typeof body.key.remoteJid === 'string' &&
+        !body.key.remoteJid.endsWith('@broadcast') &&
+        body.status !== 'EDITED' &&
+        messageKindText(body.message) !== undefined)
+    );
   }
 
   private isDurableInboundBody(body: any): boolean {
@@ -7162,7 +7176,7 @@ export class ChatwootService {
     const nativeSnapshot = inboundNativeSnapshot(sources);
     const body = JSON.parse(JSON.stringify(resolveInboundNativeBody(sources, item.payload)));
     if (isInboundTransportOnly(body)) throw new Error('InboundTransportOnly');
-    if (!this.isDurableInboundBody(body)) throw new Error('InboundNativePayloadUnavailable');
+    if (!this.isDurableLiveBody(body)) throw new Error('InboundNativePayloadUnavailable');
     const nativeHash = inboundPayloadHash(body);
     if (body.message?.ephemeralMessage?.message) body.message = body.message.ephemeralMessage.message;
     // An album child photo/video is delivered as its own media message, as the
@@ -7216,7 +7230,7 @@ export class ChatwootService {
           [item.accountId, Number(inbox.id), sourceAliases],
         )
       ).rows;
-    let rendered = await this.getConversationMessage(body.message);
+    let rendered = messageKindText(body.message) ?? (await this.getConversationMessage(body.message));
     if (rendered)
       rendered = rendered
         .replaceAll(/\*((?!\s)([^\n*]+?)(?<!\s))\*/g, '**$1**')
@@ -8062,7 +8076,8 @@ export class ChatwootService {
           };
         }
 
-        const originalMessage = await this.getConversationMessage(body.message);
+        const kindText = messageKindText(body.message);
+        const originalMessage = kindText ?? (await this.getConversationMessage(body.message));
         const bodyMessage = originalMessage
           ? originalMessage
               .replaceAll(/\*((?!\s)([^\n*]+?)(?<!\s))\*/g, '**$1**')
@@ -8115,7 +8130,7 @@ export class ChatwootService {
           ))
         )
           return { message: 'reaction_published' };
-        const isInteractiveButtonMessage = this.isInteractiveButtonMessage(body.messageType, body.message);
+        const isInteractiveButtonMessage = !kindText && this.isInteractiveButtonMessage(body.messageType, body.message);
 
         if (!bodyMessage && !isMedia && !reactionMessage && !isInteractiveButtonMessage) {
           this.logger.warn('no body message found');
@@ -8340,7 +8355,7 @@ export class ChatwootService {
           return;
         }
 
-        const isAdsMessage = (adsMessage && adsMessage.title) || adsMessage.body || adsMessage.thumbnailUrl;
+        const isAdsMessage = !kindText && (adsMessage.title || adsMessage.body || adsMessage.thumbnailUrl);
         if (isAdsMessage) {
           const imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
 

@@ -1507,6 +1507,25 @@ product, order and event messages are not delivered to Chatwoot. The inbound que
 way (CAS on state and attempts), and the native mode records them as `ignored` ledger rows so they stop showing up as
 gaps. Both are part of the plan hash.
 
+### Message kinds shown as text (owner decision 2026-12-17)
+
+Every message must be visible in Chatwoot, so live messages of these kinds are now delivered as text
+(`chatwoot-message-kinds.ts`): polls (question and options), group invitations (name and caption; the code of such an
+invitation works only inside WhatsApp, so there is no link), products, orders, lottie stickers ("Animated sticker"),
+and company templates, buttons and interactive messages (text, buttons with their links, carousel cards).
+
+`we_digital_ingress` carries `no_auto_reply: true` for all of them, so that Chatwoot's automatic answers stay silent,
+and `quiet: true` for the company kinds, which make no chat unread and start no waiting time. Chatwoot must know both
+marks before this version runs.
+
+Only the live lane changed. `history_pending` rows and the recovery tools still close these types as
+`InboundUnsupportedTypeSkipped`: a restart or an import posts nothing old by itself. A message of these kinds that
+arrives while the number is offline goes through the history lane and is therefore not shown yet. List and event
+messages stay skipped (none seen). View-once media and WhatsApp's "open on the phone" placeholders are untouched.
+
+`whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged
+when the same id arrives readable later (within the same run, last 1,000 ids).
+
 ## HEIC/HEIF inbound photos become JPEG (C74)
 
 Owner decision 2026-11-16: Chatwoot cannot preview iPhone HEIC photos, so inbound

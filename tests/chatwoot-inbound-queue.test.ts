@@ -367,7 +367,7 @@ test('installed SDK Buffer JSON serialization does not rotate frozen native sour
   assert.notEqual(inboundPayloadHash(original), inboundPayloadHash(persisted));
 });
 
-test('unsupported types close at once as ignored, without a delivery attempt or retry', async () => {
+test('skipped types close at once as ignored, without a delivery attempt or retry', async () => {
   class Terminal extends Ledger {
     async fail(id: string, owner: string, state: any, errorClass: string) {
       const r = this.rows.get(id)!;
@@ -377,7 +377,7 @@ test('unsupported types close at once as ignored, without a delivery attempt or 
       return true;
     }
   }
-  for (const type of ['lottieStickerMessage', 'templateMessage', 'buttonsMessage', 'pollCreationMessageV3']) {
+  for (const type of ['listMessage', 'eventMessage']) {
     assert.equal(INBOUND_UNSUPPORTED_TYPES.has(type), true, type);
     const store = new Terminal();
     let delivered = 0;

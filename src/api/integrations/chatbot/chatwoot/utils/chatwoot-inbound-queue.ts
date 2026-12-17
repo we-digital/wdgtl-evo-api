@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { BUS_REPUBLISH_AFTER_MS, INBOUND_BUS_PUBLISHED } from './chatwoot-bus';
+import { MESSAGE_KINDS } from './chatwoot-message-kinds';
 
 export type InboundPayload = Record<string, any>;
 export type InboundAck = { id: number; inbox_id: number; conversation_id: number };
@@ -81,7 +82,10 @@ export function inboundHistoryRetryDelayMs(attempts: number): number {
 }
 
 // Message types Chatwoot cannot render (owner decision 2026-11-11): they are
-// not delivered. The row is closed at once as ignored with this reason, never
+// not delivered. Since 2026-12-17 live messages of the MESSAGE_KINDS are shown
+// as text; history and the recovery tools still skip them, so that a restart or
+// an import brings back nothing old by itself.
+// The row is closed at once as ignored with this reason, never
 // retried, so it holds no slot and never shows up as a failure.
 export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set([
   'lottieStickerMessage',
@@ -97,6 +101,11 @@ export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set([
   'eventMessage',
 ]);
 export const INBOUND_UNSUPPORTED_SKIPPED = 'InboundUnsupportedTypeSkipped';
+
+export function inboundTypeSkipped(item: { state: string; payload: any }): boolean {
+  const type = item.payload?.messageType;
+  return INBOUND_UNSUPPORTED_TYPES.has(type) && (item.state === 'history_pending' || !MESSAGE_KINDS.has(type));
+}
 
 // Errors that cannot change by retrying the same frozen source. The row is
 // closed immediately with its reason instead of retrying for a day.
@@ -497,7 +506,7 @@ export class ChatwootInboundQueue {
     );
     heartbeat.unref?.();
     try {
-      if (INBOUND_UNSUPPORTED_TYPES.has(item.payload?.messageType)) throw new Error(INBOUND_UNSUPPORTED_SKIPPED);
+      if (inboundTypeSkipped(item)) throw new Error(INBOUND_UNSUPPORTED_SKIPPED);
       const ack = await this.deliver({ ...item, leaseOwner: this.owner });
       if ((ack as unknown) === INBOUND_BUS_PUBLISHED) {
         // Handed to the bus: Chatwoot's outcome confirms the row; the poller
