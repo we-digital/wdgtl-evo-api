@@ -51,11 +51,12 @@ function fixture(options: { row?: any; target?: any; aliases?: any[]; lockedAlia
     },
     connect: async () => client,
   };
+  const evidenceQueries: string[] = [];
   const prisma = {
-    $queryRaw: async () => options.aliasEvidence || [],
+    $queryRaw: async (sql: any) => (evidenceQueries.push(sql.text), options.aliasEvidence || []),
     $transaction: async (work: any) => work({
       $queryRaw: async (sql: any) => {
-        if (sql.text.includes('FOR SHARE')) { events.push('alias-lock'); return options.lockedAliasEvidence || options.aliasEvidence || []; }
+        if (sql.text.includes('FOR SHARE')) { events.push('alias-lock'); evidenceQueries.push(sql.text); return options.lockedAliasEvidence || options.aliasEvidence || []; }
         events.push('native-lock');
         assert.match(sql.text, /ORDER BY \(id \|\| ''\) LIMIT 33 FOR UPDATE/);
         assert.deepEqual(sql.values.slice(0, 2), ['instance-1', 'SOURCE1']);
@@ -72,7 +73,7 @@ function fixture(options: { row?: any; target?: any; aliases?: any[]; lockedAlia
     }),
   };
   const run = (dryRun = false, source: any = expected) => reconcileHistoryMessageBinding(pool as any, prisma as any, source, 1, 42, dryRun);
-  return { run, row, expected, writes, events };
+  return { run, row, expected, writes, events, evidenceQueries };
 }
 
 test('binds exact native ID under canonical peer lock, using display_id and leaving payload/read/status untouched', async () => {
@@ -394,6 +395,13 @@ test('native alias ambiguity is rejected rather than allowing normalizer last-wr
   const f = danglingLidFixture({ aliasEvidence: [first, second] });
   await assert.rejects(f.run(), /ambiguous/);
   assert.equal(f.writes.length, 0);
+});
+
+test('alias evidence is read per phone form, so the number of messages in a chat never makes it ambiguous', async () => {
+  const f = danglingLidFixture();
+  assert.equal((await f.run()).status, 'bound');
+  assert.equal(f.evidenceQueries.length, 2); // before the write and again under the lock
+  for (const sql of f.evidenceQueries) assert.match(sql, /WHERE id IN \(\s*SELECT min\(id\)[\s\S]+GROUP BY key->>'remoteJidAlt'\)/);
 });
 
 test('alias evidence freshness is fenced before replacing the dangling pointer', async () => {
