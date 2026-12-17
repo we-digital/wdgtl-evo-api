@@ -179,6 +179,8 @@ import {
   ChatwootInboundQueue,
   InboundDelivery,
   inboundDeliveryId,
+  inboundLedgerHash,
+  inboundLedgerPayloadIntact,
   inboundPayloadHash,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 import {
@@ -6827,7 +6829,7 @@ export class ChatwootService {
       sourceId: 'WAID:' + body.key.id,
       fromMe: body.key.fromMe,
       payload,
-      payloadHash: inboundPayloadHash(payload, true),
+      payloadHash: inboundLedgerHash(payload),
       state,
       attempts: 0,
       nextAttemptAt: now,
@@ -6988,7 +6990,7 @@ export class ChatwootService {
       throw new Error('InboundRouteNotReady');
     if (
       inboundDeliveryId(item.instanceId, item.payload) !== item.id ||
-      inboundPayloadHash(item.payload) !== item.payloadHash
+      !inboundLedgerPayloadIntact(item.payload, item.payloadHash)
     )
       throw new Error('InboundStoredSourceChanged');
     if (isInboundTransportOnly(item.payload)) throw new Error('InboundTransportOnly');
@@ -7122,7 +7124,7 @@ export class ChatwootService {
       throw new Error('InboundRouteNotReady');
     if (
       inboundDeliveryId(item.instanceId, item.payload) !== item.id ||
-      inboundPayloadHash(item.payload) !== item.payloadHash
+      !inboundLedgerPayloadIntact(item.payload, item.payloadHash)
     )
       throw new Error('InboundStoredSourceChanged');
     if (isInboundTransportOnly(item.payload)) throw new Error('InboundTransportOnly');
