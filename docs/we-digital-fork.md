@@ -1513,7 +1513,7 @@ Every message must be visible in Chatwoot, so live messages of these kinds are n
 (`chatwoot-message-kinds.ts`): polls (question and options), group invitations (name and caption; the code of such an
 invitation works only inside WhatsApp, so there is no link), products, orders, lottie stickers ("Animated sticker"),
 company templates, buttons, interactive messages and lists (text, buttons with their links, carousel cards, entries),
-events (name, Bali time, place, description), answers to a button (the chosen text), and the text or poll inside a
+events (name, Bali time, place, description), answers to a button or list (the chosen text), and the text or poll inside a
 wrapper such as a mention of the whole group. Kinds a person writes that have no text we can show (payment, planned
 call, sticker pack and so on, `NAMELESS_KINDS`) get one line: "Message of a kind Chatwoot can't show. Open it on the
 phone."

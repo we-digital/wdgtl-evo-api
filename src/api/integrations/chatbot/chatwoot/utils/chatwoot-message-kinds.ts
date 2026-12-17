@@ -23,6 +23,7 @@ const CLIENT_KINDS = [
   'buttonsResponseMessage',
   'templateButtonReplyMessage',
   'interactiveResponseMessage',
+  'listResponseMessage',
 ];
 // Another message inside, usually a text (a mention of the whole group, a message to a bot, a comment).
 const WRAPPED_KINDS = [
@@ -31,6 +32,8 @@ const WRAPPED_KINDS = [
   'botInvokeMessage',
   'botForwardedMessage',
   'commentMessage',
+  'questionMessage',
+  'questionReplyMessage',
 ];
 // Written by a person, without a text we can show. Named one by one: an unnamed kind may be a technical message,
 // and then staff would get a line for nothing.
@@ -48,8 +51,6 @@ const NAMELESS_KINDS = [
   'newsletterAdminInviteMessage',
   'newsletterFollowerInviteMessageV2',
   'richResponseMessage',
-  'questionMessage',
-  'questionReplyMessage',
   'questionResponseMessage',
 ];
 export const CANNOT_SHOW = "Message of a kind Chatwoot can't show. Open it on the phone.";
@@ -197,6 +198,7 @@ const render: Record<string, (value: Value) => string | undefined> = {
   buttonsResponseMessage: (value) => lines(value.selectedDisplayText) ?? CANNOT_SHOW,
   templateButtonReplyMessage: (value) => lines(value.selectedDisplayText) ?? CANNOT_SHOW,
   interactiveResponseMessage: (value) => lines(value.body?.text) ?? CANNOT_SHOW,
+  listResponseMessage: (value) => lines(value.title, value.description) ?? CANNOT_SHOW,
   ...Object.fromEntries(WRAPPED_KINDS.map((kind) => [kind, wrapped])),
   ...Object.fromEntries(NAMELESS_KINDS.map((kind) => [kind, () => CANNOT_SHOW])),
 };
@@ -231,6 +233,7 @@ export function messageKindText(message: any): string | undefined {
 export function messageKindMarks(message: any): { no_auto_reply?: true; quiet?: true } {
   const kind = kindOf(message);
   if (!kind) return {};
+  if (WRAPPED_KINDS.includes(kind)) return { no_auto_reply: true, ...messageKindMarks(unwrap(message)[kind].message) };
   return { no_auto_reply: true, ...(COMPANY_KINDS.includes(kind) ? { quiet: true as const } : {}) };
 }
 

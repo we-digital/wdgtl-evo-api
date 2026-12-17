@@ -132,6 +132,10 @@ test('a list shows its entries, an answer to a button the chosen text', () => {
   assert.equal(messageKindText({ buttonsResponseMessage: { selectedDisplayText: 'Yes' } }), 'Yes');
   assert.equal(messageKindText({ templateButtonReplyMessage: { selectedDisplayText: 'No' } }), 'No');
   assert.equal(messageKindText({ interactiveResponseMessage: { body: { text: 'Done' } } }), 'Done');
+  assert.equal(
+    messageKindText({ listResponseMessage: { title: 'KITAS', singleSelectReply: { selectedRowId: '1' } } }),
+    'KITAS',
+  );
 });
 
 test('a wrapped message shows what is inside, a kind without text says so', () => {
@@ -143,7 +147,15 @@ test('a wrapped message shows what is inside, a kind without text says so', () =
     messageKindText({ pollCreationMessageV4: { message: { pollCreationMessageV3: { name: 'When?' } } } }),
     '*Poll*\nWhen?',
   );
+  assert.equal(messageKindText({ questionMessage: { message: { conversation: 'Why?' } } }), 'Why?');
   assert.equal(messageKindText({ botInvokeMessage: {} }), CANNOT_SHOW);
+  assert.deepEqual(messageKindMarks({ botInvokeMessage: { message: { listMessage: { title: 'Menu' } } } }), {
+    no_auto_reply: true,
+    quiet: true,
+  });
+  assert.deepEqual(messageKindMarks({ questionMessage: { message: { conversation: 'Why?' } } }), {
+    no_auto_reply: true,
+  });
   assert.equal(messageKindText({ stickerPackMessage: { name: 'x' } }), CANNOT_SHOW);
   for (const kind of MESSAGE_KINDS) assert.ok(messageKindText({ [kind]: {} }), kind);
 });
