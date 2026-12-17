@@ -1626,12 +1626,13 @@ messages EVO stored are also in Chatwoot. It is off until a mode is set in the c
 read and every write, so a change works at once, without a restart:
 
 ```
-docker exec -e MODE=off <EVO container> node -e 'const c=require("redis").createClient({url:process.env.CACHE_REDIS_URI});(async()=>{await c.connect();const k=process.env.CACHE_REDIS_PREFIX_KEY+":dailyCompare:chatwoot";if(process.env.MODE)await c.hSet(k,"mode",JSON.stringify(JSON.stringify(process.env.MODE)));console.log(await c.hGet(k,"mode"));await c.quit()})().catch(e=>{console.error(e.name);process.exit(1)})'
+docker exec -e MODE=off <EVO container> node -e 'require("dotenv").config();const c=require("redis").createClient({url:process.env.CACHE_REDIS_URI});(async()=>{await c.connect();const k=(process.env.CACHE_REDIS_PREFIX_KEY||"evolution-cache")+":dailyCompare:chatwoot";if(process.env.MODE)await c.hSet(k,"mode",JSON.stringify(JSON.stringify(process.env.MODE)));console.log(await c.hGet(k,"mode"));await c.quit()})().catch(e=>{console.error(e.name);process.exit(1)})'
 ```
 
 This line, with `MODE=off`, is the emergency stop. `MODE=report` only looks and reports, `MODE=repair` also puts missing
 messages back. It prints the stored value, `"\"off\""`; with an empty `MODE=` it only shows it. The value is under
 `<CACHE_REDIS_PREFIX_KEY>:dailyCompare:chatwoot`, field `mode`.
+The prefix usually comes from the `.env` inside the image, which a `docker exec` does not see: hence `dotenv`.
 
 It covers messages that arrived since the last complete run, up to 2 hours ago, at most 3 days back (the first run: 26
 hours). Per number with history import switched on:
