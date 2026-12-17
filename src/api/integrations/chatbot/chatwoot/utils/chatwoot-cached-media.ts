@@ -10,7 +10,14 @@ import { isRetainedListOrLiveLocation } from './chatwoot-retained-list-location'
 
 export const CACHED_MEDIA_BATCH_LIMIT = 64 * 1024 * 1024;
 export const CACHED_MEDIA_FILE_LIMIT = 64 * 1024 * 1024;
-const types = new Set(['documentMessage', 'imageMessage', 'audioMessage', 'videoMessage', 'stickerMessage']);
+const types = new Set([
+  'documentMessage',
+  'imageMessage',
+  'audioMessage',
+  'videoMessage',
+  'ptvMessage',
+  'stickerMessage',
+]);
 // A native document's MIME describes the authenticated bytes; it does not select crypto keys.
 const nativeDocumentMIME = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -18,9 +25,10 @@ const nativeDocumentMIME = (value: unknown): value is string =>
   /^(application|text|image|audio|video)\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(value);
 
 // Stickers retain their native source type; Chatwoot stores authenticated WebP bytes as images.
+// A round video (ptvMessage) is an ordinary MP4 with the crypto keys of a video.
 export function cachedHistoryMediaType(message: Message): string {
   const { type } = retainedHistoryMedia(message);
-  return type === 'stickerMessage' ? 'image' : type.replace(/Message$/, '');
+  return type === 'stickerMessage' ? 'image' : type === 'ptvMessage' ? 'video' : type.replace(/Message$/, '');
 }
 
 // Storage sniffing canonicalizes only these exact, observed native MIME aliases.
@@ -118,7 +126,9 @@ function retainedDownloadDescriptor(message: Message) {
       (message.messageType === 'audioMessage' &&
         type === 'audioMessage' &&
         ['audio/ogg', 'audio/ogg; codecs=opus'].includes(descriptor.mimetype)) ||
-      (message.messageType === 'videoMessage' && type === 'videoMessage' && descriptor.mimetype === 'video/mp4') ||
+      (['videoMessage', 'ptvMessage'].includes(message.messageType) &&
+        type === message.messageType &&
+        descriptor.mimetype === 'video/mp4') ||
       (['associatedChildMessage', 'templateMessage'].includes(message.messageType) &&
         type === 'videoMessage' &&
         descriptor.mimetype === 'video/mp4')
@@ -257,7 +267,9 @@ export async function readRetainedRecoveryMedia(
         }
       }
       if (
-        ['documentMessage', 'audioMessage', 'videoMessage'].includes(retainedHistoryMedia(message).type) ||
+        ['documentMessage', 'audioMessage', 'videoMessage', 'ptvMessage'].includes(
+          retainedHistoryMedia(message).type,
+        ) ||
         message.messageType === 'stickerMessage'
       ) {
         const body = ciphertext.subarray(0, -10);

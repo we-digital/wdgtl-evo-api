@@ -4,7 +4,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { Message } from '@prisma/client';
 import { proto, WAMessage } from 'baileys';
 
-const MEDIA_TYPES = new Set(['imageMessage', 'documentMessage', 'videoMessage', 'audioMessage', 'stickerMessage']);
+const MEDIA_TYPES = new Set([
+  'imageMessage',
+  'documentMessage',
+  'videoMessage',
+  'ptvMessage',
+  'audioMessage',
+  'stickerMessage',
+]);
 export const NATIVE_MEDIA_REFRESH_MAX_BYTES = 64 * 1024 * 1024;
 type ScopedMediaMessage = proto.IWebMessageInfo & Pick<WAMessage, 'key'>;
 

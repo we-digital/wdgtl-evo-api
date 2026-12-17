@@ -17,6 +17,7 @@ const ordinaryTypes = new Set([
   'audioMessage',
   'documentMessage',
   'stickerMessage',
+  'ptvMessage', // a round video
 ]);
 const validSenderKeySidecar = (body: any) => {
   const value = body?.senderKeyDistributionMessage;
