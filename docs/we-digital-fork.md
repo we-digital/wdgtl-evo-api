@@ -1500,10 +1500,9 @@ The ledger mode takes `--history-older-than-hours=<n>`: a live row whose WhatsAp
 still has its native source is requeued into the history lane, so an old message is not replayed through the live API
 (notifications, automations, reopened conversations). `associatedChildMessage` is no longer predicted unsupported.
 
-Unsupported types (owner decision 2026-11-11; since 2026-12-17 only WhatsApp's placeholder, see below) are not
-delivered to Chatwoot. The inbound queue closes such a row at once as
-`ignored` with `InboundUnsupportedTypeSkipped`, before any receiver call, instead of retrying it for a day and ending
-`failed`. Both recovery modes take `--skip-unsupported`: the ledger mode closes its `likely_unsupported` rows the same
+Since 2026-12-17 no type is refused as such; the kinds below are left out only when they reached EVO more than 24 hours
+after they were sent. Both recovery modes take `--skip-unsupported`, which closes those as `ignored` with
+`InboundUnsupportedTypeSkipped`: the ledger mode closes its `likely_unsupported` rows the same
 way (CAS on state and attempts), and the native mode records them as `ignored` ledger rows so they stop showing up as
 gaps. Both are part of the plan hash.
 
@@ -1519,7 +1518,7 @@ call, sticker pack and so on, `NAMELESS_KINDS`) get one line: "Message of a kind
 phone."
 
 That list is fixed on purpose: a technical message must not make a line. Not shown: poll votes, answers to an event,
-encrypted comments, view-once media, placeholders. A kind newer than our Baileys arrives as an empty message and cannot
+encrypted comments, view-once media. A kind newer than our Baileys arrives as an empty message and cannot
 be told from a technical one; `chatwoot_message_kind_not_shown` logs the type of every live message without a text.
 
 `we_digital_ingress` carries `no_auto_reply: true` for all of them, so that Chatwoot's automatic answers stay silent,
@@ -1533,7 +1532,8 @@ because Chatwoot's model code does not run there). It must have reached EVO with
 both recovery modes follow the same rule; older ones stay `likely_unsupported` and count as "not shown". The age is
 checked only where an entry is made or put back: a script that sets an entry closed as `InboundUnsupportedTypeSkipped`
 back to `history_pending` without `predictRecovery` delivers it, however old. In a group, a mention inside a late poll
-or invitation stays a number. View-once media and WhatsApp's "open on the phone" placeholders are untouched.
+or invitation stays a number. View-once media is untouched; for WhatsApp's "open on the phone"
+placeholder see "Late messages" below.
 
 `whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged
 when the same id arrives readable later (within the same run, last 1,000 ids).
