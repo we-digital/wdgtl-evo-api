@@ -1613,7 +1613,8 @@ hours). Per number with history import switched on:
 - No Chatwoot id, no ledger entry, not in Chatwoot: `applyNativeGaps` makes a `history_pending` entry. The history lane
   is silent, keeps the original time and only links a message Chatwoot already has.
 - Failed on the live lane: one try on the history lane. Failed there too: only reported.
-- Still waiting in the ledger, or put back by this run: looked at again the next night, for 8 days.
+- Still waiting in the ledger, put back by this run, or held only by an import: looked at again the next night, for 8
+  days. Waiting for the second night: named as `still_waiting`.
 - A Chatwoot id that Chatwoot no longer has: only reported, somebody may have deleted the chat.
 - More than 20 missing, or more than 5 that are over 2% of the number's messages: nothing is put back there. The same
   while an import of old messages runs. More than 50 to put back on all numbers together: nothing is put back anywhere.

@@ -47,7 +47,7 @@ export const DAILY_COMPARE = {
 
 export interface CompareState {
   until: number; // arrival time up to which the last complete run looked
-  waiting: string[]; // messages that were still on their way then: looked at again
+  waiting: string[]; // messages to look at again: on their way then, put back, or held by an import
 }
 export interface CompareIndexRow {
   id: string;
@@ -102,6 +102,7 @@ interface Plan {
   notShown: number;
   onlyLinkMissing: number;
   waiting: string[];
+  again: string[]; // looked at again the next night, with the waiting ones
   missing: Found[];
   unusual: Item[];
   gaps: NativeGapCandidate[];
@@ -110,6 +111,7 @@ interface Plan {
   handedOver: string[];
 }
 
+const rowIds = (list: Found[]) => list.flatMap((found) => found.rows.map((row) => row.id));
 const keyOk = (key: any) =>
   typeof key?.id === 'string' && typeof key?.remoteJid === 'string' && typeof key?.fromMe === 'boolean';
 
@@ -146,7 +148,7 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
   };
 
   const plans: Plan[] = [];
-  const totals = { numbers: 0, checked: 0, missing: 0, handedOver: 0, putBack: 0, unusual: 0 };
+  const totals = { numbers: 0, checked: 0, missing: 0, waiting: 0, notShown: 0, handedOver: 0, putBack: 0, unusual: 0 };
   let stopped: string | null = null;
   let complete = false;
   let dropped = 0; // waiting, but too many to look at again
@@ -213,6 +215,8 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
     totals.numbers++;
     totals.checked += plan.checked;
     totals.missing += plan.missing.length;
+    totals.waiting += plan.waiting.length;
+    totals.notShown += plan.notShown;
     totals.handedOver += plan.handedOver.length;
     totals.unusual += unusual;
   }
@@ -220,9 +224,9 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
   try {
     if (handed.length) totals.putBack = await confirmHandedOver(deps, limits, handed);
     if (complete) {
-      // Still on its way: it may fail after tonight, so the next run looks at it again.
+      // On its way: it may fail after tonight, so the next run looks at it again.
       const young = arrivalBound(started - limits.waitingMs);
-      const waiting = plans.flatMap((plan) => plan.waiting).filter((id) => id >= young);
+      const waiting = plans.flatMap((plan) => [...plan.waiting, ...plan.again]).filter((id) => id >= young);
       await deps.saveState({ until, waiting: waiting.sort().slice(-limits.maxWaiting) });
       dropped = Math.max(0, waiting.length - limits.maxWaiting);
     }
@@ -249,10 +253,9 @@ async function handOver(deps: DailyCompareDeps, plan: Plan) {
     const { instanceName: number } = plan.route;
     deps.report('chatwoot_daily_compare_handed_over', { number, count: plan.handedOver.length });
   }
-  const handed = new Set(plan.handedOver);
-  plan.waiting.push(
-    ...plan.missing.filter((found) => handed.has(found.identity)).flatMap((found) => found.rows.map((row) => row.id)),
-  );
+  // All of them, also an entry that changed meanwhile and so was not taken.
+  const tried = new Set([...plan.gaps.map((gap) => gap.identity), ...plan.retries.map((row) => row.id)]);
+  plan.again.push(...rowIds(plan.missing.filter((found) => tried.has(found.identity))));
 }
 
 async function compareNumber(
@@ -361,6 +364,11 @@ async function compareNumber(
     (missing.length > limits.minForShare && missing.length > all.length * limits.maxShare);
   const held = importing ? 'import_running' : tooMany ? 'too_many_missing' : null;
 
+  // A day later and still on its way: it may be stuck. During an import waiting is normal.
+  if (!importing)
+    for (const found of waiting)
+      if (found.rows.some((row) => carried.has(row.id))) unusual.push({ found, reason: 'still_waiting' });
+
   const gaps: NativeGapCandidate[] = [];
   const retries: RecoveryRow[] = [];
   for (const { found, native, blocked } of missing) {
@@ -396,7 +404,8 @@ async function compareNumber(
     old,
     notShown,
     onlyLinkMissing: present,
-    waiting: waiting.flatMap((found) => found.rows.map((row) => row.id)),
+    waiting: rowIds(waiting),
+    again: importing ? rowIds(missing.map(({ found }) => found)) : [], // not put back only because of the import
     missing: missing.map(({ found }) => found),
     unusual,
     gaps,

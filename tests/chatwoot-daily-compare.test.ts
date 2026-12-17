@@ -98,6 +98,7 @@ interface World {
   until?: number | null;
   carried?: string[];
   chatFails?: boolean;
+  requeueFails?: boolean;
   limits?: typeof DAILY_COMPARE;
   busyTimes?: number;
   waiting?: number;
@@ -171,6 +172,7 @@ async function run(world: World) {
     },
     recovery: {
       requeue: async (row, state) => {
+        if (world.requeueFails) return false;
         ledger.set(row.id, { ...row, state: 'confirmed', was: { state } });
         return true;
       },
@@ -261,6 +263,44 @@ test('waiting tonight, failed tomorrow: looked at again tomorrow', async () => {
   const refused = { ...failed, result: { terminal: 'failed', lane: 'history' } };
   const last = await run({ ...next, ledger: [refused], carried: [late.id] });
   assert.deepEqual([last.written.length, last.numbers[0].unusual, last.calls.carried], [0, 1, []]);
+});
+
+test('a message that waits since yesterday is named', async () => {
+  const stuck = missing('STUCK', { arrived: NOW - 30 * HOUR });
+  const world = { mode: 'report' as const, rows: [...full(50), stuck], ledger: [entry(stuck, 'pending')] };
+  const first = await run({ ...world, until: NOW - 40 * HOUR });
+  assert.deepEqual([first.result.waiting, first.numbers[0].unusual], [1, 0]);
+  const { numbers, calls } = await run({ ...world, until: NOW - 26 * HOUR, carried: first.calls.carried });
+  assert.deepEqual(
+    numbers[0].items.map((item: any) => [item.reason, item.from]),
+    [['still_waiting', 'client']],
+  );
+  assert.deepEqual([numbers[0].missing, calls.carried], [0, [stuck.id]]);
+  const importing = await run({
+    ...world,
+    until: NOW - 26 * HOUR,
+    carried: [stuck.id],
+    rows: [...world.rows, missing('LOST')],
+    waiting: DAILY_COMPARE.importRows,
+  });
+  assert.deepEqual(
+    importing.numbers[0].items.map((item: any) => item.reason),
+    ['import_running'],
+  );
+});
+
+test('held only by an import, or changed before the write: looked at again', async () => {
+  const lost = missing('LOST', { arrived: NOW - 10 * HOUR });
+  const held = await run({ rows: [...full(50), lost], waiting: DAILY_COMPARE.importRows });
+  assert.deepEqual([held.written.length, held.calls.carried], [0, [lost.id]]);
+  const changed = await run({
+    rows: [...full(50), lost],
+    ledger: [entry(lost, 'failed', { terminal: 'failed', lane: 'live' })],
+    requeueFails: true,
+  });
+  assert.deepEqual([changed.numbers[0].handedOver, changed.calls.carried], [0, [lost.id]]);
+  const many = Array.from({ length: 21 }, (_, i) => missing('M' + i));
+  assert.deepEqual((await run({ rows: [...full(2000), ...many] })).calls.carried, []);
 });
 
 test('a message that waits for more than 8 days is dropped', async () => {
