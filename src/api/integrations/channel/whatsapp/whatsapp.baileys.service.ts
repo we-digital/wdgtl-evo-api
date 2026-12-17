@@ -71,6 +71,7 @@ import {
   classifyProfilePictureError,
   reusableWhatsappUrl,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-avatar-sync';
+import { linkStoredRowToConfirmedDelivery } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-bus-native-link';
 import {
   assertWhatsappMentionParticipants,
   normalizeWhatsappJid,
@@ -2030,6 +2031,22 @@ export class BaileysStartupService extends ChannelStartupService {
                 const { pollUpdates, ...messageData } = messageRaw;
                 const msg = await this.prismaRepository.message.create({ data: messageData });
                 nativeRowId = msg.id;
+                if (chatwootDelivery && !msg.chatwootMessageId) {
+                  // Chatwoot may have answered while this row waited for its chat.
+                  const ids = await linkStoredRowToConfirmedDelivery(this.prismaRepository, this.instanceId, msg).catch(
+                    (error): null => {
+                      this.logger.error(
+                        JSON.stringify({
+                          event: 'chatwoot_late_native_link_failed',
+                          instanceId: this.instanceId,
+                          errorClass: error?.name || 'Error',
+                        }),
+                      );
+                      return null;
+                    },
+                  );
+                  if (ids) Object.assign(msg, ids);
+                }
                 if (lane.timedOut) {
                   // Late task: the media and unread work below is what lagged; the row is in.
                   this.logger.warn(

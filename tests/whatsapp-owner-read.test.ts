@@ -19,6 +19,7 @@ process.env.DATABASE_CONNECTION_URI ??= 'postgresql://x:x@127.0.0.1:1/x';
 
 async function harness() {
   const { BaileysStartupService } = await import('../src/api/integrations/channel/whatsapp/whatsapp.baileys.service');
+  const { inboundDeliveryId } = await import('../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue');
   const { chatbotController } = await import('../src/api/server.module');
   (chatbotController as any).emit = async () => undefined; // other bots are not part of this
   const clock = { now: 1_790_000_000_000 };
@@ -27,6 +28,8 @@ async function harness() {
   const reads: any[] = [];
   const cursors: string[] = [];
   const sql: string[] = [];
+  // Runs something in the middle of a step, to put two steps in a given order.
+  const gap: { published?: (id: string) => Promise<void>; looked?: () => Promise<void> } = {};
 
   const entries = new Map<string, { value: any; until: number }>();
   const cache: any = {
@@ -49,7 +52,11 @@ async function harness() {
       rows.push(structuredClone(row));
       return row;
     },
-    findMany: async ({ where }: any) => byKey(where),
+    findMany: async ({ where }: any) => {
+      const found = structuredClone(byKey(where));
+      await gap.looked?.();
+      return found;
+    },
     findFirst: async ({ where }: any) => byKey(where)[0] ?? null,
     update: async ({ where, data }: any) =>
       Object.assign(
@@ -67,7 +74,17 @@ async function harness() {
     messageUpdate: { createMany: async () => ({}) },
     chat: none,
     contact: { ...none, upsert: async () => ({}) },
-    chatwootInboundDelivery: { findUnique: async ({ where }: any) => ledger.get(where.id) ?? null },
+    chatwootInboundDelivery: {
+      findUnique: async ({ where }: any) =>
+        ledger.get(where.id) ??
+        [...ledger.values()].find(
+          (row) =>
+            inboundDeliveryId(row.instanceId, {
+              key: { id: row.id, remoteJid: row.peer, fromMe: row.fromMe },
+            } as any) === where.id,
+        ) ??
+        null,
+    },
     $executeRaw: async (
       text: TemplateStringsArray,
       status: string,
@@ -129,7 +146,14 @@ async function harness() {
       value: { log: quiet, info: quiet, warn: quiet, error: quiet, verbose: quiet, debug: quiet },
     });
   const cw = wa.chatwootService;
-  cw.inboundStore = { confirmPublished: async () => true };
+  cw.inboundStore = {
+    confirmPublished: async (id: string, result: any) => {
+      const row = ledger.get(id);
+      if (row.state !== 'pending') return false;
+      Object.assign(row, { state: 'confirmed', result });
+      return true;
+    },
+  };
   cw.externalRead = async (_instance: any, params: any) => {
     reads.push(params.messageId);
     cursors.push(params.sourceCursor);
@@ -144,7 +168,9 @@ async function harness() {
       peer: body.key.remoteJid,
       fromMe: body.key.fromMe,
       payload: {},
+      state: 'pending',
     });
+    await gap.published?.(body.key.id);
     return { delivery: Promise.resolve(undefined) };
   };
 
@@ -158,6 +184,7 @@ async function harness() {
 
   return {
     clock,
+    gap,
     wa,
     at,
     rows,
@@ -449,4 +476,44 @@ test('group: a read naming only a message Chatwoot does not have covers the olde
   await h.readGroupOnPhone(GROUP, ['POLL']);
   assert.deepEqual(h.reads, [70]);
   assert.equal(h.status('B'), 'DELIVERY_ACK');
+});
+
+// Task 116: the answer of Chatwoot and the native row of EVO come in either order.
+test('Chatwoot answers before EVO stored the message: the row gets the Chatwoot ids', async () => {
+  const h = await harness();
+  h.gap.published = (id) => h.chatwootStored(id);
+  await h.receive(PHONE);
+  const { chatwootMessageId, chatwootInboxId, chatwootConversationId } = h.rows[0];
+  assert.deepEqual([chatwootMessageId, chatwootInboxId, chatwootConversationId], [70, 3, 9]);
+  h.clock.now += MINUTE;
+  await h.readOnPhone(PHONE);
+  assert.deepEqual(h.reads, [70]);
+});
+
+test('EVO stores the message between the look for it and the confirmation: the row gets the ids', async () => {
+  const h = await harness();
+  let stored!: Promise<void>;
+  h.gap.published = async (id) => {
+    // The outcome looks first and finds nothing; the row is stored; only then it confirms.
+    stored = h.chatwootStored(id);
+  };
+  h.gap.looked = async () => {
+    h.gap.looked = undefined; // only the outcome's first look
+    while (!h.rows.length) await new Promise((resolve) => setTimeout(resolve, 1));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  await h.receive(PHONE);
+  await stored;
+  assert.equal(h.rows[0].chatwootMessageId, 70);
+});
+
+test('a message Chatwoot has not confirmed stays without ids, and a failed look never stops the chat', async () => {
+  const h = await harness();
+  await h.receive(PHONE);
+  assert.equal(h.rows[0].chatwootMessageId, null);
+  h.wa.prismaRepository.chatwootInboundDelivery.findUnique = async () => {
+    throw new Error('synthetic');
+  };
+  await h.receive(PHONE, { id: 'SYNTHETIC-2', seconds: 1 });
+  assert.equal(h.rows.length, 2);
 });

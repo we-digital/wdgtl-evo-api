@@ -1539,6 +1539,19 @@ A loaded non-Baileys channel opts out. The legacy synchronous path
 attachment. Removal: turn the flag off, drain retained album rows, then drop
 the album planning block and the `payload.album` send branch.
 
+## 2026-12-17 — A message stored after Chatwoot's answer still gets its Chatwoot ids
+
+The native rows of one chat are stored one after another, and each waits for the file
+of the one before. In a burst of documents Chatwoot's answer comes first. It used to
+find no row, the delivery was confirmed anyway, and the message stayed without Chatwoot
+ids: a later delete in WhatsApp was not shown in Chatwoot, and a phone read of it named
+an older message.
+
+Two looks close the gap (`chatwoot-bus-native-link.ts`): the row looks for a confirmed
+delivery right after it is stored, and the answer looks for the row again after it
+confirmed, if it found none before. Both are needed. One primary-key read per stored
+message.
+
 ## 2026-12-16 — A phone read covers the messages it names
 
 When staff read a chat on the phone, WhatsApp sends a receipt that names message

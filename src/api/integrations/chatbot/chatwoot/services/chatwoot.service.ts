@@ -31,6 +31,7 @@ import {
   reusableWhatsappUrl,
   whatsappPictureId,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-avatar-sync';
+import { linkBusNativeRows } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-bus-native-link';
 import { classifyCachedHistoryRecord } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-cached-history-record';
 import {
   CACHED_MEDIA_FILE_LIMIT,
@@ -7847,36 +7848,15 @@ export class ChatwootService {
       );
       return;
     }
-    const keyId = row.sourceId.slice(5);
-    const natives = await this.prismaRepository.message.findMany({
-      where: {
-        instanceId: row.instanceId,
-        AND: [
-          { key: { path: ['id'], equals: keyId } },
-          { key: { path: ['remoteJid'], equals: row.peer } },
-          { key: { path: ['fromMe'], equals: row.fromMe } },
-        ],
-      },
-      select: { id: true, chatwootMessageId: true },
-      take: 8,
-    });
-    for (const native of natives) {
-      if (native.chatwootMessageId !== null && native.chatwootMessageId !== ack.id) continue;
-      await this.prismaRepository.message.updateMany({
-        where: { id: native.id, OR: [{ chatwootMessageId: null }, { chatwootMessageId: ack.id }] },
-        data: {
-          chatwootMessageId: ack.id,
-          chatwootInboxId: ack.inbox_id,
-          chatwootConversationId: ack.conversation_id,
-          chatwootContactInboxSourceId: ack.contact_inbox_source_id,
-        },
-      });
-    }
+    const found = await linkBusNativeRows(this.prismaRepository, row, ack);
     const confirmed = await this.inboundStore.confirmPublished(row.id, {
       ...ack,
       receiver_path: 'bus',
       outcome: outcome.outcome,
     } as any);
+    // The native row can be stored between the look above and the confirmation; one
+    // stored after it links itself (linkStoredRowToConfirmedDelivery).
+    if (!found) await linkBusNativeRows(this.prismaRepository, row, ack);
     if (!confirmed) return;
     const done = Date.now();
     const provider = Number((row.payload as any)?.messageTimestamp) * 1000;
