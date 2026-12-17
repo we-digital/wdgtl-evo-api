@@ -9,6 +9,7 @@ const CLIENT_KINDS = [
   'pollCreationMessage',
   'pollCreationMessageV2',
   'pollCreationMessageV3',
+  'pollCreationMessageV5',
   'productMessage',
   'orderMessage',
   'lottieStickerMessage',
@@ -88,6 +89,7 @@ const render: Record<string, (value: Value) => string | undefined> = {
   pollCreationMessage: poll,
   pollCreationMessageV2: poll,
   pollCreationMessageV3: poll,
+  pollCreationMessageV5: poll,
   productMessage: (value) =>
     titled(
       'Product',

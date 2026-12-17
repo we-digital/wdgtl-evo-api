@@ -1788,6 +1788,21 @@ test('a live poll and a company template are durable and delivered as text once'
   }
 });
 
+test('a poll Chatwoot refuses fails with the real reason, not with an unconfirmed outcome', async () => {
+  const f = fixture();
+  f.native.messageType = 'pollCreationMessageV3';
+  f.native.message = { pollCreationMessageV3: { name: 'When?', options: [{ optionName: 'Monday' }] } };
+  f.item.payload = structuredClone(f.native);
+  f.item.payloadHash = inboundPayloadHash(f.item.payload);
+  f.service.createConversation = async () => 77;
+  f.service.clientCw = async () => ({ client: {}, provider: f.provider });
+  f.service.processWhatsappEvent = f.literalProcess;
+  f.service.createMessage = async () => {
+    throw new Error('ChatwootRefused');
+  };
+  await assert.rejects(f.service.deliverQueuedInbound(f.item), /ChatwootRefused/);
+});
+
 test('a live album child photo (Uint8Array bytes) is durable', () => {
   const service = literalService();
   const persisted: any = {

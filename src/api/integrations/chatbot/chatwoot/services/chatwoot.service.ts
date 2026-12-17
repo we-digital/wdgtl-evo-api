@@ -8612,7 +8612,7 @@ export class ChatwootService {
     } catch (error) {
       this.logger.error(JSON.stringify({ event: 'chatwoot_ingress_failed', ...chatwootErrorFields(error) }));
       if (event === 'messages.edit' || event === 'send.message.update') throw error;
-      if ((event === 'messages.upsert' || event === 'send.message') && this.isDurableInboundBody(body)) throw error;
+      if ((event === 'messages.upsert' || event === 'send.message') && this.isDurableLiveBody(body)) throw error;
     }
   }
 

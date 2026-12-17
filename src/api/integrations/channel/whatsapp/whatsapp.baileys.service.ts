@@ -318,9 +318,9 @@ export const GROUP_SENDER_KEY_RESET_INTERVAL_MS = 10 * 60_000;
 
 export class BaileysStartupService extends ChannelStartupService {
   private readonly nativeEditQueue = new NativeWhatsappEditQueue();
-  // encReactionMessage envelopes Baileys will open and emit on messages.reaction (newer Baileys).
   // Ids of messages that could not be decrypted, to see which ones arrive later.
   private readonly undecryptedMessageIds = new Set<string>();
+  // encReactionMessage envelopes Baileys will open and emit on messages.reaction (newer Baileys).
   private readonly encryptedReactionEnvelopes = new Map<string, { pushName?: string; messageTimestamp: number }>();
   private messageProcessor = new BaileysMessageProcessor();
   private readonly recentOutboundMessages = new RecentOutboundMessages();
