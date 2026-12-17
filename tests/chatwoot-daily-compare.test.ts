@@ -414,7 +414,7 @@ test('settled and waiting entries, reactions, kinds not shown and messages from 
     missing('WAIT'),
     missing('REACT', { messageType: 'reactionMessage' }),
     missing('OLDPOLL', { ...poll, messageTimestamp: Math.floor((NOW - 40 * HOUR) / 1000) }),
-    missing('LIST', { messageType: 'listMessage', message: { listMessage: {} } }),
+    missing('LIST', { messageType: 'placeholderMessage', message: { placeholderMessage: {} } }),
     missing('SENT', { key: { id: 'SENT', remoteJid: PEER, fromMe: true } }),
   ];
   const { written, numbers } = await run({

@@ -377,7 +377,7 @@ test('skipped types close at once as ignored, without a delivery attempt or retr
       return true;
     }
   }
-  for (const type of ['listMessage', 'eventMessage']) {
+  for (const type of ['placeholderMessage']) {
     assert.equal(INBOUND_UNSUPPORTED_TYPES.has(type), true, type);
     const store = new Terminal();
     let delivered = 0;

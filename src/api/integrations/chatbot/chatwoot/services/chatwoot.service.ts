@@ -8210,7 +8210,9 @@ export class ChatwootService {
         const isInteractiveButtonMessage = !kindText && this.isInteractiveButtonMessage(body.messageType, body.message);
 
         if (!bodyMessage && !isMedia && !reactionMessage && !isInteractiveButtonMessage) {
-          this.logger.warn('no body message found');
+          this.logger.warn(
+            JSON.stringify({ event: 'chatwoot_message_kind_not_shown', messageType: body.messageType ?? null }),
+          );
           return;
         }
 

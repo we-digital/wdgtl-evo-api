@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { BUS_REPUBLISH_AFTER_MS, INBOUND_BUS_PUBLISHED } from './chatwoot-bus';
-import { kindArrivedSoon, MESSAGE_KINDS, messageKindText } from './chatwoot-message-kinds';
+import { kindArrivedSoon, messageKindText } from './chatwoot-message-kinds';
 
 export type InboundPayload = Record<string, any>;
 export type InboundAck = { id: number; inbox_id: number; conversation_id: number };
@@ -87,24 +87,11 @@ export function inboundHistoryRetryDelayMs(attempts: number): number {
 // (kindArrivedSoon), so that an import brings back nothing old by itself.
 // The row is closed at once as ignored with this reason, never
 // retried, so it holds no slot and never shows up as a failure.
-export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set([
-  'lottieStickerMessage',
-  'buttonsMessage',
-  'templateMessage',
-  'interactiveMessage',
-  'listMessage',
-  'pollCreationMessage',
-  'pollCreationMessageV2',
-  'pollCreationMessageV3',
-  'productMessage',
-  'orderMessage',
-  'eventMessage',
-]);
+export const INBOUND_UNSUPPORTED_TYPES: ReadonlySet<string> = new Set(['placeholderMessage']);
 export const INBOUND_UNSUPPORTED_SKIPPED = 'InboundUnsupportedTypeSkipped';
 
 export function inboundTypeSkipped(item: { payload: any }): boolean {
-  const type = item.payload?.messageType;
-  return INBOUND_UNSUPPORTED_TYPES.has(type) && !MESSAGE_KINDS.has(type);
+  return INBOUND_UNSUPPORTED_TYPES.has(item.payload?.messageType);
 }
 
 /** A kind that the recovery tools and the nightly comparison leave alone: never shown, or old when it arrived. */

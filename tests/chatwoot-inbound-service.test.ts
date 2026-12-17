@@ -1197,7 +1197,7 @@ test('polls and company messages that arrive late get an entry, old ones from an
     row('template', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 1),
     row('oldtemplate', 'templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready' } }, 25),
     row('invite', 'groupInviteMessage', { groupName: 'Trip' }, 1),
-    row('list', 'eventMessage', {}, 1),
+    row('list', 'placeholderMessage', {}, 1),
     { ...row('oldtext', 'conversation', '', 25), message: { conversation: 'text' } },
   ]);
   assert.deepEqual(

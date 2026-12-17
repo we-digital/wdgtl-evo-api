@@ -84,7 +84,7 @@ test('predictions follow the fixed delivery rules for every stuck class', () => 
   assert.equal(predictRecovery(row(sticker, late), 'live', [sticker], 1), 'likely_unsupported');
   assert.equal(predictRecovery(row(sticker, late), 'live', [], 0), 'likely_unsupported');
   assert.equal(predictRecovery(row(sticker), 'live', [], 0), 'deliver_from_payload');
-  const list = native('L', { messageType: 'listMessage', message: { listMessage: {} } });
+  const list = native('L', { messageType: 'placeholderMessage', message: { placeholderMessage: {} } });
   assert.equal(predictRecovery(row(list), 'live', [list], 1), 'likely_unsupported');
   const reaction = { ...native('A'), id: 'r', messageType: 'reactionMessage', message: { reactionMessage: { text: 'x' } } };
   assert.equal(predictRecovery(row(base), 'live', [base, reaction], 2), 'deliver');
@@ -205,9 +205,9 @@ test('album child photos are no longer predicted unsupported; the other unsuppor
   const body = (type: string, message: any = {}) => ({ messageType: type, message: { [type]: message }, messageTimestamp: 1_700_000_000 });
   const at = (hours: number) => 1_700_000_000_000 + hours * 3_600_000;
   assert.equal(inboundTypeUnsupported(body('associatedChildMessage'), at(1)), false);
-  for (const type of ['listMessage', 'eventMessage']) assert.equal(inboundTypeUnsupported(body(type), at(1)), true);
+  assert.equal(inboundTypeUnsupported(body('placeholderMessage'), at(1)), true);
   // The kinds shown as text: only when EVO got them within a day.
-  for (const type of ['lottieStickerMessage', 'buttonsMessage', 'templateMessage', 'groupInviteMessage']) {
+  for (const type of ['lottieStickerMessage', 'buttonsMessage', 'templateMessage', 'groupInviteMessage', 'eventMessage']) {
     assert.equal(inboundTypeUnsupported(body(type), at(24)), false);
     assert.equal(inboundTypeUnsupported(body(type), at(25)), true);
     assert.equal(inboundTypeUnsupported(body(type), NaN), true);

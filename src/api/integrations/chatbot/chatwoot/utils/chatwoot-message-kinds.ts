@@ -3,7 +3,13 @@
 type Value = Record<string, any>;
 
 // Written by a company's system, not by a person: in the chat, but not unread.
-const COMPANY_KINDS = ['templateMessage', 'buttonsMessage', 'interactiveMessage'];
+const COMPANY_KINDS = [
+  'templateMessage',
+  'buttonsMessage',
+  'interactiveMessage',
+  'listMessage',
+  'highlyStructuredMessage',
+];
 const CLIENT_KINDS = [
   'groupInviteMessage',
   'pollCreationMessage',
@@ -13,7 +19,40 @@ const CLIENT_KINDS = [
   'productMessage',
   'orderMessage',
   'lottieStickerMessage',
+  'eventMessage',
+  'buttonsResponseMessage',
+  'templateButtonReplyMessage',
+  'interactiveResponseMessage',
 ];
+// Another message inside, usually a text (a mention of the whole group, a message to a bot, a comment).
+const WRAPPED_KINDS = [
+  'pollCreationMessageV4',
+  'groupMentionedMessage',
+  'botInvokeMessage',
+  'botForwardedMessage',
+  'commentMessage',
+];
+// Written by a person, without a text we can show. Named one by one: an unnamed kind may be a technical message,
+// and then staff would get a line for nothing.
+const NAMELESS_KINDS = [
+  'sendPaymentMessage',
+  'requestPaymentMessage',
+  'declinePaymentRequestMessage',
+  'cancelPaymentRequestMessage',
+  'paymentInviteMessage',
+  'invoiceMessage',
+  'scheduledCallCreationMessage',
+  'stickerPackMessage',
+  'pollResultSnapshotMessage',
+  'pollResultSnapshotMessageV3',
+  'newsletterAdminInviteMessage',
+  'newsletterFollowerInviteMessageV2',
+  'richResponseMessage',
+  'questionMessage',
+  'questionReplyMessage',
+  'questionResponseMessage',
+];
+export const CANNOT_SHOW = "Message of a kind Chatwoot can't show. Open it on the phone.";
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const lines = (...parts: unknown[]): string | undefined => parts.map(text).filter(Boolean).join('\n') || undefined;
@@ -21,11 +60,30 @@ const titled = (title: string, ...parts: unknown[]) => lines(`*${title}*`, ...pa
 const list = (value: unknown): Value[] =>
   Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : [];
 
-// WhatsApp sends prices multiplied by 1000, as a number or as a Long.
+// A number of WhatsApp: plain or as a Long. NaN when there is none.
+const number = (value: any): number =>
+  value && typeof value === 'object'
+    ? (value.high || 0) * 4294967296 + ((value.low || 0) >>> 0)
+    : Number(value ?? undefined);
+
+// Staff and clients are on Bali.
+const baliTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Makassar',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+function time(seconds: any): string {
+  const at = new Date(number(seconds) * 1000);
+  return at.getTime() > 0 ? `${baliTime.format(at)} (Bali time)` : '';
+}
+
+// WhatsApp sends prices multiplied by 1000.
 function price(value: any, currency: unknown): string {
-  const amount =
-    value && typeof value === 'object' ? (value.high || 0) * 4294967296 + ((value.low || 0) >>> 0) : Number(value);
-  if (value === null || value === undefined || !Number.isFinite(amount) || amount <= 0) return '';
+  const amount = number(value);
+  if (!(amount > 0)) return '';
   return `${(amount / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${text(currency)}`.trim();
 }
 
@@ -74,6 +132,11 @@ const poll = (value: Value) =>
     ...list(value.options).map((option) => (text(option.optionName) ? `- ${text(option.optionName)}` : '')),
   );
 
+function wrapped(value: Value): string {
+  const inner = value.message;
+  return lines(inner?.conversation ?? inner?.extendedTextMessage?.text) ?? messageKindText(inner) ?? CANNOT_SHOW;
+}
+
 const render: Record<string, (value: Value) => string | undefined> = {
   templateMessage: (value) => template(value) ?? 'Company message without text',
   interactiveMessage: (value) => interactive(value) ?? 'Company message without text',
@@ -109,10 +172,42 @@ const render: Record<string, (value: Value) => string | undefined> = {
       value.message,
     ),
   lottieStickerMessage: () => 'Animated sticker',
+  eventMessage: (value) =>
+    titled(
+      value.isCanceled === true ? 'Cancelled event' : 'Event',
+      value.name,
+      time(value.startTime),
+      value.location?.name,
+      value.location?.address,
+      value.description,
+      value.joinLink,
+    ),
+  listMessage: (value) =>
+    lines(
+      value.title,
+      value.description,
+      ...list(value.sections).flatMap((section) => [
+        section.title,
+        ...list(section.rows).map((row) => (text(row.title) ? `- ${text(row.title)}` : '')),
+      ]),
+      value.footerText,
+    ) ?? 'Company message without text',
+  highlyStructuredMessage: (value) =>
+    (value.hydratedHsm ? template(value.hydratedHsm) : undefined) ?? 'Company message without text',
+  buttonsResponseMessage: (value) => lines(value.selectedDisplayText) ?? CANNOT_SHOW,
+  templateButtonReplyMessage: (value) => lines(value.selectedDisplayText) ?? CANNOT_SHOW,
+  interactiveResponseMessage: (value) => lines(value.body?.text) ?? CANNOT_SHOW,
+  ...Object.fromEntries(WRAPPED_KINDS.map((kind) => [kind, wrapped])),
+  ...Object.fromEntries(NAMELESS_KINDS.map((kind) => [kind, () => CANNOT_SHOW])),
 };
 
 /** Every kind that has a text here. */
-export const MESSAGE_KINDS: ReadonlySet<string> = new Set([...COMPANY_KINDS, ...CLIENT_KINDS]);
+export const MESSAGE_KINDS: ReadonlySet<string> = new Set([
+  ...COMPANY_KINDS,
+  ...CLIENT_KINDS,
+  ...WRAPPED_KINDS,
+  ...NAMELESS_KINDS,
+]);
 
 // Disappearing-message chats wrap the message once more.
 const unwrap = (message: any) => message?.ephemeralMessage?.message ?? message;
