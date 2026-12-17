@@ -5,7 +5,7 @@ import {
   InboundAck,
   InboundDelivery,
   InboundLane,
-  inboundPayloadHash,
+  inboundLedgerPayloadIntact,
   InboundStore,
   InboundTerminalReason,
   InboundTerminalState,
@@ -40,7 +40,7 @@ export class ChatwootInboundPrismaStore implements InboundStore {
     if (stored.state !== 'ignored' || stored.payloadHash === item.payloadHash) return stored;
     // Rows admitted before the ledger stored base64 bytes hash the same source
     // differently: compare in the stored encoding before reopening.
-    if (inboundPayloadHash(canonicalInboundBody(stored.payload), true) === item.payloadHash) return stored;
+    if (inboundLedgerPayloadIntact(canonicalInboundBody(stored.payload), item.payloadHash)) return stored;
     const reopened = await this.rows.updateMany({
       where: { id: item.id, state: 'ignored', payloadHash: stored.payloadHash },
       data: {

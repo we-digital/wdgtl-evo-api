@@ -13,7 +13,7 @@ import {
   INBOUND_UNSUPPORTED_TYPES,
   inboundDeliveryId,
   InboundLane,
-  inboundPayloadHash,
+  inboundLedgerPayloadIntact,
 } from './chatwoot-inbound-queue';
 
 // Recovery for ledger rows that never reached Chatwoot. It only moves rows back
@@ -105,7 +105,10 @@ export function predictRecovery(
   natives: RecoveryNativeRow[],
   sameIdRows: number,
 ): RecoveryPrediction {
-  if (inboundDeliveryId(row.instanceId, row.payload) !== row.id || inboundPayloadHash(row.payload) !== row.payloadHash)
+  if (
+    inboundDeliveryId(row.instanceId, row.payload) !== row.id ||
+    !inboundLedgerPayloadIntact(row.payload, row.payloadHash)
+  )
     return 'blocked_source_changed';
   if (isInboundTransportOnly(row.payload)) return 'ignore_transport';
   const candidates = inboundSourceCandidates(natives as any[], row.payload);

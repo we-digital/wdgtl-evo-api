@@ -7,6 +7,7 @@ import {
   INBOUND_UNSUPPORTED_SKIPPED,
   InboundDelivery,
   inboundDeliveryId,
+  inboundLedgerHash,
   inboundPayloadHash,
   inboundProviderFingerprint,
 } from './chatwoot-inbound-queue';
@@ -279,7 +280,7 @@ export async function applyNativeGaps(
       sourceId: 'WAID:' + source.key.id,
       fromMe: source.key.fromMe,
       payload,
-      payloadHash: inboundPayloadHash(payload),
+      payloadHash: inboundLedgerHash(payload),
       state,
       attempts: 0,
       nextAttemptAt,
