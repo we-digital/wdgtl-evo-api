@@ -1507,6 +1507,25 @@ product, order and event messages are not delivered to Chatwoot. The inbound que
 way (CAS on state and attempts), and the native mode records them as `ignored` ledger rows so they stop showing up as
 gaps. Both are part of the plan hash.
 
+### Message kinds shown as text (owner decision 2026-12-17)
+
+Every message must be visible in Chatwoot, so live messages of these kinds are now delivered as text
+(`chatwoot-message-kinds.ts`): polls (question and options), group invitations (name and caption; the code of such an
+invitation works only inside WhatsApp, so there is no link), products, orders, lottie stickers ("Animated sticker"),
+and company templates, buttons and interactive messages (text, buttons with their links, carousel cards).
+
+`we_digital_ingress` carries `no_auto_reply: true` for all of them, so that Chatwoot's automatic answers stay silent,
+and `quiet: true` for the company kinds, which make no chat unread and start no waiting time. Chatwoot must know both
+marks before this version runs.
+
+Only the live lane changed. `history_pending` rows and the recovery tools still close these types as
+`InboundUnsupportedTypeSkipped`: a restart or an import posts nothing old by itself. A message of these kinds that
+arrives while the number is offline goes through the history lane and is therefore not shown yet. List and event
+messages stay skipped (none seen). View-once media and WhatsApp's "open on the phone" placeholders are untouched.
+
+`whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged
+when the same id arrives readable later (within the same run, last 1,000 ids).
+
 ## HEIC/HEIF inbound photos become JPEG (C74)
 
 Owner decision 2026-11-16: Chatwoot cannot preview iPhone HEIC photos, so inbound
@@ -1594,3 +1613,41 @@ example undecryptable ones) still covers everything up to the time of the read, 
 old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
 is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
 the older messages.
+
+## Nightly comparison with Chatwoot (task 116)
+
+`chatwoot-daily-compare.ts` checks once a night, at `CHATWOOT_DAILY_COMPARE_AT` (UTC, default `18:00`), whether the
+messages EVO stored are also in Chatwoot. It is off until a mode is set in the cache, and reads the mode before every
+read and every write, so a change works at once, without a restart:
+
+```
+docker exec -e MODE=off <EVO container> node -e 'const c=require("redis").createClient({url:process.env.CACHE_REDIS_URI});(async()=>{await c.connect();const k=process.env.CACHE_REDIS_PREFIX_KEY+":dailyCompare:chatwoot";if(process.env.MODE)await c.hSet(k,"mode",JSON.stringify(JSON.stringify(process.env.MODE)));console.log(await c.hGet(k,"mode"));await c.quit()})().catch(e=>{console.error(e.name);process.exit(1)})'
+```
+
+This line, with `MODE=off`, is the emergency stop. `MODE=report` only looks and reports, `MODE=repair` also puts missing
+messages back. It prints the stored value, `"\"off\""`; with an empty `MODE=` it only shows it. The value is under
+`<CACHE_REDIS_PREFIX_KEY>:dailyCompare:chatwoot`, field `mode`.
+
+It covers messages that arrived since the last complete run, up to 2 hours ago, at most 3 days back (the first run: 26
+hours). Per number with history import switched on:
+
+- No Chatwoot id, no ledger entry, not in Chatwoot: `applyNativeGaps` makes a `history_pending` entry. The history lane
+  is silent, keeps the original time and only links a message Chatwoot already has.
+- Failed on the live lane: one try on the history lane. Failed there too: only reported.
+- Still waiting in the ledger, put back by this run, or held only by an import: looked at again the next night, for 8
+  days. Waiting for the second night: named as `still_waiting`.
+- A Chatwoot id that Chatwoot no longer has: only reported, somebody may have deleted the chat.
+- More than 20 missing, or more than 5 that are over 2% of the number's messages: nothing is put back there. The same
+  while an import of old messages runs. More than 50 to put back on all numbers together: nothing is put back anywhere.
+
+Every read goes by index, without message texts except for the messages in question, one at a time with 1 s between
+them. The run waits while a session waits for a lock or more than 10 are active, and ends after 20 minutes or two reads
+over 1 s, or at 150,000 messages. Nothing is written before all numbers are compared. A run that ended early starts from
+the same place the next night.
+
+Log events: `chatwoot_daily_compare` per number (counts, and chat number, time, kind and reason for what needs a
+person) and `chatwoot_daily_compare_done`. No texts, names, phone numbers or WhatsApp ids. It does not see messages
+that never reached EVO, for example while a number was logged out.
+
+What is reported but not put back (report mode, or too many missing) is not looked at again the next night, also not
+after the switch to repair; that takes `evo-redeliver.js` (bbc-devops).

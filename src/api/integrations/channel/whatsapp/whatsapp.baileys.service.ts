@@ -318,6 +318,8 @@ export const GROUP_SENDER_KEY_RESET_INTERVAL_MS = 10 * 60_000;
 
 export class BaileysStartupService extends ChannelStartupService {
   private readonly nativeEditQueue = new NativeWhatsappEditQueue();
+  // Ids of messages that could not be decrypted, to see which ones arrive later.
+  private readonly undecryptedMessageIds = new Set<string>();
   // encReactionMessage envelopes Baileys will open and emit on messages.reaction (newer Baileys).
   private readonly encryptedReactionEnvelopes = new Map<string, { pushName?: string; messageTimestamp: number }>();
   private messageProcessor = new BaileysMessageProcessor();
@@ -1612,16 +1614,31 @@ export class BaileysStartupService extends ChannelStartupService {
               ].some((err) => param?.includes?.(err)),
             )
           ) {
+            if (received.key?.id) {
+              if (this.undecryptedMessageIds.size >= 1000)
+                this.undecryptedMessageIds.delete(this.undecryptedMessageIds.values().next().value);
+              this.undecryptedMessageIds.add(received.key.id);
+            }
             // Never dump the payload: it carries message content and key material.
             this.logger.warn(
               JSON.stringify({
                 event: 'whatsapp_undecryptable_ignored',
                 instanceId: this.instanceId,
+                messageId: received.key?.id ?? null,
                 stub: received.messageStubParameters?.find((param) => typeof param === 'string')?.slice(0, 80) ?? null,
               }),
             );
             continue;
           }
+          // The sender (or our phone) sent it again and it could be read this time.
+          if (received.message && received.key?.id && this.undecryptedMessageIds.delete(received.key.id))
+            this.logger.info(
+              JSON.stringify({
+                event: 'whatsapp_undecryptable_recovered',
+                instanceId: this.instanceId,
+                messageId: received.key.id,
+              }),
+            );
           if (received.message?.conversation || received.message?.extendedTextMessage?.text) {
             const text = received.message?.conversation || received.message?.extendedTextMessage?.text;
 

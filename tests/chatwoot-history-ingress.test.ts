@@ -127,7 +127,7 @@ function receiver() {
     instance:{name:'synthetic'},instanceId:'history-synthetic',localChatwoot:{enabled:true,importMessages:true,daysLimitImportMessages:30},
     configService:{get:(key:string)=>key==='CHATWOOT'?{ENABLED:true}:{SAVE_DATA:{HISTORIC:true,CHATS:true}}},
     prismaRepository:{chat:{findMany:async()=>[],createMany:async()=>{},findFirst:async()=>null}},
-    baileysCache:{set:async()=>{}},prepareMessage:(message:any)=>({...message,instanceId:'history-synthetic'}),
+    undecryptedMessageIds:new Set(),baileysCache:{set:async()=>{}},prepareMessage:(message:any)=>({...message,instanceId:'history-synthetic'}),
     chatwootService:{persistReceivedHistory:async (_instance:any,messages:any[])=>{calls.saved+=messages.length;return messages}},
     sendDataWebhook:(event:string)=>calls.events.push(event),completeHistorySyncBootstrap:async()=>{},
     contactHandle:{'contacts.upsert':async()=>{}},
@@ -140,6 +140,17 @@ for(const syncType of [0,2,3,6]) test(`native history type ${syncType} reaches d
   const f=receiver();f.context.isManagedHistoryReconciliation=()=>true;
   await callback('messaging-history.set',f.context)({messages:[{...source(),pushName:'Synthetic',messageTimestamp:Math.floor(Date.now()/1000)}],chats:[],contacts:[],syncType,isLatest:true},{});
   assert.equal(f.calls.saved,1);assert.equal(f.calls.errors,0);
+});
+test('an unreadable message is logged with its id, and once more when it arrives readable',async()=>{
+  const f=receiver();const logged:any[]=[];
+  f.context.logger={error(){},warn:(line:string)=>logged.push(JSON.parse(line)),info:(line:string)=>logged.push(JSON.parse(line))};
+  const handler=callback('messages.upsert',f.context);
+  const unreadable={...source(),message:undefined,messageStubParameters:['No session found to decrypt message']};
+  await handler({type:'notify',messages:[unreadable]},{});
+  await handler({type:'append',messages:[source()]},{});
+  await handler({type:'append',messages:[source()]},{});
+  assert.deepEqual(logged.map(line=>[line.event,line.messageId]),
+    [['whatsapp_undecryptable_ignored',source().key.id],['whatsapp_undecryptable_recovered',source().key.id]]);
 });
 test('non-edit protocol is not an edit; malformed actual edit does not abort the following append',async()=>{
   const f=receiver();const handler=callback('messages.upsert',f.context);

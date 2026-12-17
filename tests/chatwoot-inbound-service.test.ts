@@ -65,6 +65,7 @@ import {
   inboundPresentUnverifiedClasses,
   inboundReceiverHttpError,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-receiver-errors';
+import { messageKindText } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import { extractWhatsappReplyStanzaId } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-reply-context';
 
 import { requireTrustedChatwootUrl } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-trusted-egress';
@@ -78,6 +79,7 @@ function literalService() {
   const klass = file.statements.find(ts.isClassDeclaration)!;
   const methods = [
     'isDurableInboundBody',
+    'isDurableLiveBody',
     'persistReceivedHistory',
     'inboundRecord',
     'inboundProviderFingerprint',
@@ -99,6 +101,7 @@ function literalService() {
     // The provider bus is off in these sandboxes (utils/chatwoot-bus.ts).
     busInstanceEnabled: () => false,
     BUS_CAPTURE_CONVERSATION: -1,
+    messageKindText,
     module: { exports: undefined as any },
     historyRecoveryDestination: () => ({ destinationKey: "synthetic-destination" }),
     Buffer,
@@ -1754,6 +1757,51 @@ function albumChild(bytes: Buffer) {
     },
   };
 }
+
+test('a live poll and a company template are durable and delivered as text once', async () => {
+  for (const [type, value, content] of [
+    ['pollCreationMessageV3', { name: 'When?', options: [{ optionName: 'Monday' }] }, '**Poll**\nWhen?\n- Monday'],
+    ['templateMessage', { hydratedTemplate: { hydratedContentText: 'Ready', unknownField: 1 } }, 'Ready'],
+  ] as const) {
+    const f = fixture();
+    f.native.messageType = type;
+    f.native.message = { [type]: value };
+    f.item.payload = structuredClone(f.native);
+    f.item.payloadHash = inboundPayloadHash(f.item.payload);
+    assert.equal(f.service.isDurableLiveBody(f.native), true);
+    // History still decides by its own strict shapes.
+    if (type !== 'templateMessage') assert.equal(f.service.isDurableInboundBody(f.native), false);
+    const owner = f.owner;
+    (f as any).owner = () => ({ ...owner(), content });
+    f.service.createConversation = async () => 77;
+    f.service.clientCw = async () => ({ client: {}, provider: f.provider });
+    f.service.processWhatsappEvent = f.literalProcess;
+    let writes = 0;
+    f.service.createMessage = async (_i: any, _c: number, text: string) => {
+      assert.equal(text, content);
+      writes++;
+      f.rows = [f.owner()];
+      return { id: 9 };
+    };
+    assert.equal((await f.service.deliverQueuedInbound(f.item)).id, 9);
+    assert.equal(writes, 1);
+  }
+});
+
+test('a poll Chatwoot refuses fails with the real reason, not with an unconfirmed outcome', async () => {
+  const f = fixture();
+  f.native.messageType = 'pollCreationMessageV3';
+  f.native.message = { pollCreationMessageV3: { name: 'When?', options: [{ optionName: 'Monday' }] } };
+  f.item.payload = structuredClone(f.native);
+  f.item.payloadHash = inboundPayloadHash(f.item.payload);
+  f.service.createConversation = async () => 77;
+  f.service.clientCw = async () => ({ client: {}, provider: f.provider });
+  f.service.processWhatsappEvent = f.literalProcess;
+  f.service.createMessage = async () => {
+    throw new Error('ChatwootRefused');
+  };
+  await assert.rejects(f.service.deliverQueuedInbound(f.item), /ChatwootRefused/);
+});
 
 test('a live album child photo (Uint8Array bytes) is durable', () => {
   const service = literalService();
