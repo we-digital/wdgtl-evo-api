@@ -70,7 +70,9 @@ export const isApiNonRecipient = (error: any, payload: any): boolean => {
     String(item.number ?? '').replace(/\D/g, '') === number &&
     item.jid === `${number}@s.whatsapp.net` &&
     // The lookup returns OnWhatsAppDto instances: name and lid are own properties even when undefined (BBC C156).
-    Object.entries(item).every(([key, value]) => value === undefined || ['number', 'jid', 'exists', 'name', 'lid'].includes(key))
+    Object.entries(item).every(
+      ([key, value]) => value === undefined || ['number', 'jid', 'exists', 'name', 'lid'].includes(key),
+    )
   );
 };
 
@@ -101,11 +103,18 @@ export function describeSendFailure(error: unknown) {
   return {
     errorClass: error instanceof Error ? error.constructor.name : typeof error,
     status: typeof status === 'number' ? status : undefined,
-    message: raw.replace(/https?:\/\/[^\s"']+/g, '<url>').replace(/\d{9,}/g, '<num>').slice(0, 200),
+    message: raw
+      .replace(/https?:\/\/[^\s"']+/g, '<url>')
+      .replace(/\d{9,}/g, '<num>')
+      .slice(0, 200),
   };
 }
 
-export type ApiSendFailure = ReturnType<typeof describeSendFailure> & { operationId: string; instanceId: string; attempt: number };
+export type ApiSendFailure = ReturnType<typeof describeSendFailure> & {
+  operationId: string;
+  instanceId: string;
+  attempt: number;
+};
 
 /** An opt-in durable boundary for API sends. Never infer delivery from HTTP status. */
 export class ApiOutboundOperations {
