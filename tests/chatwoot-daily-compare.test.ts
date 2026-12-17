@@ -401,12 +401,20 @@ test('a failed entry gets one try on the silent way; after that it is only repor
   assert.equal(refused.numbers[0].items[0].reason, 'blocked_source_changed');
 });
 
+const poll = { messageType: 'pollCreationMessageV3', message: { pollCreationMessageV3: { name: 'x' } } };
+test('a poll that arrived in time is missing like any other message and goes the silent way', async () => {
+  const { written, numbers } = await run({ rows: [...full(50), missing('POLL', poll)] });
+  assert.deepEqual(written.map((item: any) => item.sourceId), ['WAID:POLL']);
+  assert.equal(numbers[0].missing, 1);
+});
+
 test('settled and waiting entries, reactions, kinds not shown and messages from Chatwoot are no gaps', async () => {
   const rows = [
     missing('DONE'),
     missing('WAIT'),
     missing('REACT', { messageType: 'reactionMessage' }),
-    missing('POLL', { messageType: 'pollCreationMessageV3', message: { pollCreationMessageV3: { name: 'x' } } }),
+    missing('OLDPOLL', { ...poll, messageTimestamp: Math.floor((NOW - 40 * HOUR) / 1000) }),
+    missing('LIST', { messageType: 'listMessage', message: { listMessage: {} } }),
     missing('SENT', { key: { id: 'SENT', remoteJid: PEER, fromMe: true } }),
   ];
   const { written, numbers } = await run({

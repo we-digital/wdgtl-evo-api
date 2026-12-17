@@ -138,3 +138,27 @@ export function messageKindMarks(message: any): { no_auto_reply?: true; quiet?: 
   if (!kind) return {};
   return { no_auto_reply: true, ...(COMPANY_KINDS.includes(kind) ? { quiet: true as const } : {}) };
 }
+
+// Owner decision 2026-12-17: such a message that arrives late (EVO restarted, number offline) is shown too, but an
+// import of old history brings no old ones. So it must have reached EVO within a day after it was sent.
+export const LATE_KIND_MAX_MS = 24 * 3_600_000;
+export const kindArrivedSoon = (sentSeconds: unknown, arrivedMs: number) =>
+  Number.isFinite(arrivedMs) && arrivedMs - Number(sentSeconds) * 1000 <= LATE_KIND_MAX_MS;
+
+/** When EVO stored a message: its id is a cuid, which starts with the time. NaN for any other id. */
+export const storedAt = (id: unknown) =>
+  typeof id === 'string' && /^c[0-9a-z]{8}/.test(id) ? parseInt(id.slice(1, 9), 36) : NaN;
+
+/** The message as plain text for the history importer, written as the live lane writes it; others stay as they are. */
+export function messageKindAsText<T extends { messageType?: any; message?: any }>(message: T): T {
+  const content = messageKindText(message.message);
+  if (content === undefined) return message;
+  return { ...message, messageType: 'conversation', message: { conversation: chatwootMarkdown(content) } };
+}
+
+/** WhatsApp's *bold*, _italic_ and ~strike~ in Chatwoot's markdown. */
+export const chatwootMarkdown = (value: string) =>
+  value
+    .replace(/\*((?!\s)([^\n*]+?)(?<!\s))\*/g, '**$1**')
+    .replace(/_((?!\s)([^\n_]+?)(?<!\s))_/g, '*$1*')
+    .replace(/~((?!\s)([^\n~]+?)(?<!\s))~/g, '~~$1~~');

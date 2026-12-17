@@ -10,8 +10,10 @@ import {
   inboundLedgerHash,
   inboundPayloadHash,
   inboundProviderFingerprint,
+  inboundTypeUnsupported,
 } from './chatwoot-inbound-queue';
-import { RECOVERY_MARKER, RECOVERY_UNSUPPORTED_TYPES } from './chatwoot-inbound-recovery';
+import { RECOVERY_MARKER } from './chatwoot-inbound-recovery';
+import { messageKindText, storedAt } from './chatwoot-message-kinds';
 
 // Native-store gaps: messages EVO stored that never got a ledger row, so the
 // ledger recovery cannot see them (album photos dropped before #181, messages
@@ -135,10 +137,10 @@ export function predictNativeGap(rows: NativeGapRow[], route: NativeGapRoute): N
   if (!real.length) return 'ignore_transport';
   const payload = nativeGapSource(real)!;
   // Before the importer classifier, which refuses most of these shapes outright.
-  if (RECOVERY_UNSUPPORTED_TYPES.has(payload.messageType)) return 'likely_unsupported';
-  let ordinary = false;
+  if (inboundTypeUnsupported(payload, storedAt(payload.id))) return 'likely_unsupported';
+  let ordinary = messageKindText(payload.message) !== undefined;
   try {
-    ordinary = classifyCachedHistoryRecord(payload, payload.status === 'EDITED') === 'ordinary';
+    ordinary ||= classifyCachedHistoryRecord(payload, payload.status === 'EDITED') === 'ordinary';
   } catch {
     ordinary = false;
   }

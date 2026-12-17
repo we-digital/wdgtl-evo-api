@@ -123,13 +123,12 @@ test('nothing automatic answers a kind; only company messages are quiet', () => 
     );
 });
 
-test('live kinds are delivered, history still skips them', () => {
+test('only lists and events are still skipped, in both lanes', () => {
   for (const messageType of INBOUND_UNSUPPORTED_TYPES) {
-    assert.equal(inboundTypeSkipped({ state: 'history_pending', payload: { messageType } }), true);
     assert.equal(
-      inboundTypeSkipped({ state: 'pending', payload: { messageType } }),
+      inboundTypeSkipped({ payload: { messageType } }),
       ['listMessage', 'eventMessage'].includes(messageType),
     );
   }
-  assert.equal(inboundTypeSkipped({ state: 'pending', payload: { messageType: 'conversation' } }), false);
+  assert.equal(inboundTypeSkipped({ payload: { messageType: 'conversation' } }), false);
 });

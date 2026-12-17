@@ -10,10 +10,10 @@ import {
 } from './chatwoot-inbound-native-source';
 import {
   INBOUND_UNSUPPORTED_SKIPPED,
-  INBOUND_UNSUPPORTED_TYPES,
   inboundDeliveryId,
   InboundLane,
   inboundLedgerPayloadIntact,
+  inboundTypeUnsupported,
 } from './chatwoot-inbound-queue';
 
 // Recovery for ledger rows that never reached Chatwoot. It only moves rows back
@@ -26,7 +26,6 @@ export const RECOVERY_STATES = ['pending', 'history_pending', 'failed'] as const
 // Album child photos are delivered since #181 (live unwrap; the history importer
 // already unwrapped them), so they are no longer predicted unsupported. The
 // queue closes the remaining unsupported types as ignored (owner decision 11-11).
-export const RECOVERY_UNSUPPORTED_TYPES = INBOUND_UNSUPPORTED_TYPES;
 
 export type RecoveryPrediction =
   | 'deliver'
@@ -111,7 +110,9 @@ export function predictRecovery(
   )
     return 'blocked_source_changed';
   if (isInboundTransportOnly(row.payload)) return 'ignore_transport';
+  const arrived = new Date(row.createdAt).getTime();
   const candidates = inboundSourceCandidates(natives as any[], row.payload);
+  if (!candidates.length && inboundTypeUnsupported(row.payload, arrived)) return 'likely_unsupported';
   if (!candidates.length)
     return lane === 'live' && sameIdRows === 0 ? 'deliver_from_payload' : 'blocked_native_missing';
   let resolved: Record<string, any>;
@@ -121,7 +122,7 @@ export function predictRecovery(
     return 'blocked_ambiguous';
   }
   if (isInboundTransportOnly(resolved)) return 'ignore_transport';
-  if (RECOVERY_UNSUPPORTED_TYPES.has(resolved.messageType)) return 'likely_unsupported';
+  if (inboundTypeUnsupported(resolved, arrived)) return 'likely_unsupported';
   if (candidates.some((native) => native.chatwootMessageId !== null)) return 'confirm_existing';
   return 'deliver';
 }

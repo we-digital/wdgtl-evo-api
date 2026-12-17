@@ -1500,8 +1500,8 @@ The ledger mode takes `--history-older-than-hours=<n>`: a live row whose WhatsAp
 still has its native source is requeued into the history lane, so an old message is not replayed through the live API
 (notifications, automations, reopened conversations). `associatedChildMessage` is no longer predicted unsupported.
 
-Unsupported types (owner decision 2026-11-11): lottie stickers, templates, buttons, interactive/list messages, polls,
-product, order and event messages are not delivered to Chatwoot. The inbound queue closes such a row at once as
+Unsupported types (owner decision 2026-11-11; since 2026-12-17 only list and event messages, see below) are not
+delivered to Chatwoot. The inbound queue closes such a row at once as
 `ignored` with `InboundUnsupportedTypeSkipped`, before any receiver call, instead of retrying it for a day and ending
 `failed`. Both recovery modes take `--skip-unsupported`: the ledger mode closes its `likely_unsupported` rows the same
 way (CAS on state and attempts), and the native mode records them as `ignored` ledger rows so they stop showing up as
@@ -1518,9 +1518,11 @@ and company templates, buttons and interactive messages (text, buttons with thei
 and `quiet: true` for the company kinds, which make no chat unread and start no waiting time. Chatwoot must know both
 marks before this version runs.
 
-Only the live lane changed. `history_pending` rows and the recovery tools still close these types as
-`InboundUnsupportedTypeSkipped`: a restart or an import posts nothing old by itself. A message of these kinds that
-arrives while the number is offline goes through the history lane and is therefore not shown yet. List and event
+A message of these kinds that arrives late (EVO restarted, number offline) goes through the history lane: silent, at
+its original time, with the same text and marks (the importer writes Chatwoot's `quiet_group_message` mark itself,
+because Chatwoot's model code does not run there). It must have reached EVO within 24 hours after it was sent
+(`kindArrivedSoon`): an import of old history brings no old polls or templates by itself. The nightly comparison and
+both recovery modes follow the same rule; older ones stay `likely_unsupported` and count as "not shown". List and event
 messages stay skipped (none seen). View-once media and WhatsApp's "open on the phone" placeholders are untouched.
 
 `whatsapp_undecryptable_ignored` now carries the WhatsApp `messageId`, and `whatsapp_undecryptable_recovered` is logged

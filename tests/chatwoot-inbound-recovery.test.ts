@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ChatwootInboundPrismaStore } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-prisma-store';
-import { inboundDeliveryId, inboundPayloadHash } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
+import { inboundDeliveryId, inboundPayloadHash, inboundTypeUnsupported } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 import {
   applyRecovery,
   planRecovery,
   predictRecovery,
   prismaRecoveryWriter,
   RECOVERY_MARKER,
-  RECOVERY_UNSUPPORTED_TYPES,
   RecoveryNativeRow,
   recoveryLane,
   recoveryReport,
@@ -79,7 +78,14 @@ test('predictions follow the fixed delivery rules for every stuck class', () => 
   });
   assert.equal(predictRecovery(row(skd), 'history', [skd], 1), 'ignore_transport');
   const sticker = native('C', { messageType: 'lottieStickerMessage', message: { lottieStickerMessage: { message: {} } } });
-  assert.equal(predictRecovery(row(sticker), 'live', [sticker], 1), 'likely_unsupported');
+  // row() arrives exactly a day after it was sent; one second more is too late for these kinds.
+  assert.equal(predictRecovery(row(sticker), 'live', [sticker], 1), 'deliver');
+  const late = { createdAt: new Date(row(sticker).createdAt.getTime() + 1000) };
+  assert.equal(predictRecovery(row(sticker, late), 'live', [sticker], 1), 'likely_unsupported');
+  assert.equal(predictRecovery(row(sticker, late), 'live', [], 0), 'likely_unsupported');
+  assert.equal(predictRecovery(row(sticker), 'live', [], 0), 'deliver_from_payload');
+  const list = native('L', { messageType: 'listMessage', message: { listMessage: {} } });
+  assert.equal(predictRecovery(row(list), 'live', [list], 1), 'likely_unsupported');
   const reaction = { ...native('A'), id: 'r', messageType: 'reactionMessage', message: { reactionMessage: { text: 'x' } } };
   assert.equal(predictRecovery(row(base), 'live', [base, reaction], 2), 'deliver');
   const edited = native('A', { message: { conversation: 'other text' } });
@@ -196,9 +202,17 @@ test('terminal failures keep their lane for recovery', async () => {
 });
 
 test('album child photos are no longer predicted unsupported; the other unsupported types still are', () => {
-  assert.equal(RECOVERY_UNSUPPORTED_TYPES.has('associatedChildMessage'), false);
-  for (const type of ['lottieStickerMessage', 'buttonsMessage', 'templateMessage'])
-    assert.equal(RECOVERY_UNSUPPORTED_TYPES.has(type), true);
+  const body = (type: string, message: any = {}) => ({ messageType: type, message: { [type]: message }, messageTimestamp: 1_700_000_000 });
+  const at = (hours: number) => 1_700_000_000_000 + hours * 3_600_000;
+  assert.equal(inboundTypeUnsupported(body('associatedChildMessage'), at(1)), false);
+  for (const type of ['listMessage', 'eventMessage']) assert.equal(inboundTypeUnsupported(body(type), at(1)), true);
+  // The kinds shown as text: only when EVO got them within a day.
+  for (const type of ['lottieStickerMessage', 'buttonsMessage', 'templateMessage', 'groupInviteMessage']) {
+    assert.equal(inboundTypeUnsupported(body(type), at(24)), false);
+    assert.equal(inboundTypeUnsupported(body(type), at(25)), true);
+    assert.equal(inboundTypeUnsupported(body(type), NaN), true);
+    assert.equal(inboundTypeUnsupported({ ...body(type), status: 'EDITED' }, at(1)), true);
+  }
 });
 
 test('old live rows with a native source move to the silent history lane when asked', async () => {
@@ -239,7 +253,8 @@ test('with skipUnsupported, likely_unsupported rows are closed as ignored, bound
   const now = new Date(1_700_000_000_000 + 10 * 3_600_000);
   const sticker = native('S', { messageType: 'lottieStickerMessage', message: { lottieStickerMessage: { message: {} } } });
   const text = native('T');
-  const rows = [row(sticker, { state: 'failed' }), row(text, { state: 'failed' })];
+  const late = new Date(1_700_000_000_000 + 25 * 3_600_000);
+  const rows = [row(sticker, { state: 'failed', createdAt: late }), row(text, { state: 'failed' })];
   const off = await planRecovery(reader(rows, [sticker, text]), {}, now);
   assert.equal(off.skip.length, 0);
   const plan = await planRecovery(reader(rows, [sticker, text]), { skipUnsupported: true }, now);
