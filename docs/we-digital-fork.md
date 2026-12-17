@@ -595,6 +595,12 @@ quality jobs as part of conflict resolution.
 - EVO includes `X-Chatwoot-Native-Bridge-Token` from `CHATWOOT_NATIVE_BRIDGE_TOKEN` on its authenticated Chatwoot client. Chatwoot requires this second credential before accepting `skip_native`, channel reaction actors, or other bridge-only parameters.
 - Native-forward ambiguity and archive-key acceptance are shared production helpers imported directly by unit tests; tests must not duplicate these conditions.
 
+## Linking a number
+
+Codes change at Baileys' own pace: 60 s for the first, 20 s for each later one. While a number is not linked, every step
+is logged as `whatsapp_pairing` (what WhatsApp sent, a new code shown, linked, closed and why): names and error numbers
+only, never a code, key or phone. A linked number logs only a refused login.
+
 ## Local development lab and existing inbox binding
 
 The local Docker lab in `bbc-devops/local/messaging` mounts this worktree using
