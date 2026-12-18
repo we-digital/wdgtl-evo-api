@@ -128,7 +128,7 @@ test(
     id bigserial PRIMARY KEY, content text, processed_message_content text,
     account_id bigint, inbox_id bigint, conversation_id bigint, message_type integer,
     private boolean, content_type integer, sender_type text, sender_id bigint,
-    source_id text, created_at timestamptz, updated_at timestamptz, content_attributes jsonb,
+    source_id text, created_at timestamptz, updated_at timestamptz, content_attributes jsonb, additional_attributes jsonb,
     UNIQUE(inbox_id,source_id))`);
     client.release();
     const wrappedPool = {
