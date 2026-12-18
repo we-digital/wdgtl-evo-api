@@ -8909,6 +8909,15 @@ export class ChatwootService {
     return `chatwoot_avatar:${jid}`;
   }
 
+  // Its own cache with a fixed name: the name of this.cache is the class name, which minify changes with every build,
+  // so each release asked WhatsApp for every picture again.
+  private avatarMarkersValue: CacheService | null = null;
+  private get avatarMarkers(): CacheService {
+    return (this.avatarMarkersValue ??= new CacheService(
+      new CacheEngine(this.configService, 'chatwoot-avatars').getEngine(),
+    ));
+  }
+
   private syncableWaInstance(instance: InstanceDto): any | null {
     const waInstance = this.waMonitor.waInstances[instance.instanceName] as any;
     return typeof waInstance?.fetchProfilePictureForSync === 'function' ? waInstance : null;
@@ -8934,7 +8943,7 @@ export class ChatwootService {
       {
         readMarker: async (jid) => {
           try {
-            const value = await this.cache.get(ChatwootService.avatarMarkerKey(jid));
+            const value = await this.avatarMarkers.get(ChatwootService.avatarMarkerKey(jid));
             const marker = typeof value === 'string' ? JSON.parse(value) : value;
             return marker && typeof marker.checkedAt === 'number' ? (marker as AvatarMarker) : null;
           } catch {
@@ -8943,7 +8952,7 @@ export class ChatwootService {
         },
         writeMarker: async (jid, marker) => {
           const ttlSeconds = Math.ceil((ChatwootService.avatarRefreshMs() * 2) / 1000);
-          await this.cache.set(ChatwootService.avatarMarkerKey(jid), JSON.stringify(marker), ttlSeconds);
+          await this.avatarMarkers.set(ChatwootService.avatarMarkerKey(jid), JSON.stringify(marker), ttlSeconds);
         },
         peekPicture: async (jid) => (await this.syncableWaInstance(instance)?.peekProfilePictureForSync(jid)) ?? null,
         fetchPicture: async (jid) => {
@@ -9141,7 +9150,7 @@ export class ChatwootService {
     for (const row of candidates) {
       let marker: AvatarMarker | null = null;
       try {
-        const value = await this.cache.get(ChatwootService.avatarMarkerKey(row.jid));
+        const value = await this.avatarMarkers.get(ChatwootService.avatarMarkerKey(row.jid));
         marker = typeof value === 'string' ? JSON.parse(value) : value;
       } catch {
         marker = null;
