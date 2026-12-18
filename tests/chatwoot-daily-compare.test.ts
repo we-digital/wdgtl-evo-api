@@ -10,6 +10,7 @@ import {
   msUntil,
   runDailyCompare,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-daily-compare';
+import { NumberLink } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-late-message';
 import {
   NativeGapRoute,
   NativeGapRow,
@@ -36,6 +37,7 @@ const route = (n = 1): NativeGapRoute => ({
     ignoreJids: [],
     enabled: true,
     importMessages: true,
+    daysLimitImportMessages: 30,
   },
 });
 type Stored = NativeGapRow & { instanceId: string; chatwootInboxId: number | null; arrived: number };
@@ -95,6 +97,8 @@ interface World {
   inChatwoot?: string[]; // WhatsApp ids that are there though EVO has no link
   outbound?: string[];
   routes?: NativeGapRoute[];
+  link?: NumberLink | null;
+  notConnected?: string[];
   until?: number | null;
   carried?: string[];
   chatFails?: boolean;
@@ -135,6 +139,8 @@ async function run(world: World) {
     },
     busy: async () => busy-- > 0,
     routes: () => read(world.routes ?? [route()]),
+    notConnected: () => read(world.notConnected ?? []),
+    linkOf: async () => world.link ?? null,
     inboxOf: () => read(world.inbox === undefined ? 7 : world.inbox),
     index: (from, until) => {
       calls.ranges.push([from, until]);
@@ -414,7 +420,7 @@ test('settled and waiting entries, reactions, kinds not shown and messages from 
     missing('WAIT'),
     missing('REACT', { messageType: 'reactionMessage' }),
     missing('OLDPOLL', { ...poll, messageTimestamp: Math.floor((NOW - 40 * HOUR) / 1000) }),
-    missing('LIST', { messageType: 'placeholderMessage', message: { placeholderMessage: {} } }),
+    missing('LINE', { messageType: 'placeholderMessage', message: { placeholderMessage: {} }, messageTimestamp: Math.floor((NOW - 40 * HOUR) / 1000) }),
     missing('SENT', { key: { id: 'SENT', remoteJid: PEER, fromMe: true } }),
   ];
   const { written, numbers } = await run({
@@ -479,4 +485,35 @@ test('the time of the next run', () => {
   assert.equal(msUntil('18:00', Date.UTC(2026, 11, 18, 18)), 24 * HOUR);
   assert.equal(msUntil('nonsense', Date.UTC(2026, 11, 18, 17)), HOUR);
   assert.ok(arrivalBound(1_000_000_000_000) < arrivalBound(1_900_000_000_000));
+});
+
+for (const [title, settings] of Object.entries({
+  off: { importMessages: false, daysLimitImportMessages: 4500 },
+  'at 0 days': { importMessages: true, daysLimitImportMessages: 0 },
+}))
+  test(`import ${title}: compared from the first connection on, the edge is named and nothing is silently left out`, async () => {
+    const off = route();
+    Object.assign(off.provider, settings);
+    const at = (hours: number) => Math.floor((NOW - hours * HOUR) / 1000);
+    const link = { firstAt: at(100), lastAt: at(0), openedAt: at(9), resumeFrom: at(20) };
+    const sent = (id: string, hours: number) => missing(id, { messageTimestamp: at(hours) });
+    const rows = [...full(50), sent('LATE', 21), sent('EDGE', 60), sent('OLD', 101)];
+    const { written, numbers } = await run({ rows, routes: [off], link });
+    assert.deepEqual(written.map((row) => row.sourceId), ['WAID:LATE']);
+    assert.deepEqual(numbers[0].items.map((item: any) => item.reason), ['older_than_the_break']);
+    assert.deepEqual([numbers[0].missing, numbers[0].beforeFirstConnection, numbers[0].old], [2, 1, 0]);
+    const unknown = await run({ rows: [...full(50), sent('LATE', 21)], routes: [off], link: null });
+    assert.equal(unknown.written.length, 0);
+    assert.equal(unknown.numbers[0].items[0].reason, 'first_connection_unknown');
+  });
+
+test('a number that is not compared is named with the reason', async () => {
+  const off = route(2);
+  off.provider.enabled = false;
+  const { events, result } = await run({ rows: full(3), routes: [route(), off], notConnected: ['p-synthetic-3'] });
+  assert.equal(result.numbers, 1);
+  assert.deepEqual(events.at(-1)![1].skipped, [
+    { number: 'p-synthetic-2', reason: 'chatwoot_off' },
+    { number: 'p-synthetic-3', reason: 'no_chatwoot' },
+  ]);
 });

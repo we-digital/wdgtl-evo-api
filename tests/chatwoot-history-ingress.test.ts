@@ -117,7 +117,7 @@ function visit(node:ts.Node) {
 }
 visit(ast);
 function callback(name:string, context:any, extra:any={}) {
-  const bindings = {Long:{isLong:()=>false},proto:{Message:{ProtocolMessage:{Type:{MESSAGE_EDIT:14}}},HistorySync:{HistorySyncType:{ON_DEMAND:6}}},Events:{MESSAGES_SET:'messages.set'},console:{log(){}},...secretAddons,...extra};
+  const bindings = {Long:{isLong:()=>false},proto:{Message:{ProtocolMessage:{Type:{MESSAGE_EDIT:14}}},HistorySync:{HistorySyncType:{ON_DEMAND:6}}},Events:{MESSAGES_SET:'messages.set'},console:{log(){}},tryAgain:(run:any)=>run(),...secretAddons,...extra};
   const code = ts.transpileModule(`const handler=${callbacks[name]}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
   return new Function(...Object.keys(bindings),code+';return handler').call(context,...Object.values(bindings));
 }
@@ -128,7 +128,7 @@ function receiver() {
     configService:{get:(key:string)=>key==='CHATWOOT'?{ENABLED:true}:{SAVE_DATA:{HISTORIC:true,CHATS:true}}},
     prismaRepository:{chat:{findMany:async()=>[],createMany:async()=>{},findFirst:async()=>null}},
     undecryptedMessageIds:new Set(),baileysCache:{set:async()=>{}},prepareMessage:(message:any)=>({...message,instanceId:'history-synthetic'}),
-    chatwootService:{persistReceivedHistory:async (_instance:any,messages:any[])=>{calls.saved+=messages.length;return messages}},
+    chatwootService:{lateMessagesSince:async()=>Infinity,persistReceivedHistory:async (_instance:any,messages:any[])=>{calls.saved+=messages.length;return messages}},
     sendDataWebhook:(event:string)=>calls.events.push(event),completeHistorySyncBootstrap:async()=>{},
     contactHandle:{'contacts.upsert':async()=>{}},
     applyNativeWhatsappEdit:async()=>{calls.edits++;throw new Error('synthetic bad edit')},
@@ -140,6 +140,14 @@ for(const syncType of [0,2,3,6]) test(`native history type ${syncType} reaches d
   const f=receiver();f.context.isManagedHistoryReconciliation=()=>true;
   await callback('messaging-history.set',f.context)({messages:[{...source(),pushName:'Synthetic',messageTimestamp:Math.floor(Date.now()/1000)}],chats:[],contacts:[],syncType,isLatest:true},{});
   assert.equal(f.calls.saved,1);assert.equal(f.calls.errors,0);
+});
+test('a history package of a break is kept for a number at 0 days, older messages are not',async()=>{
+  for(const daysLimitImportMessages of [0,undefined]){
+    const f=receiver();f.context.localChatwoot={enabled:true,importMessages:true,daysLimitImportMessages};
+    const now=Math.floor(Date.now()/1000);f.context.chatwootService.lateMessagesSince=async()=>now-7200;
+    await callback('messaging-history.set',f.context)({messages:[{...source(),pushName:'Synthetic',messageTimestamp:now-3600},{...source(),pushName:'Synthetic',messageTimestamp:now-9000}],chats:[],contacts:[],syncType:3},{});
+    assert.equal(f.calls.saved,1);assert.equal(f.calls.errors,0);
+  }
 });
 test('an unreadable message is logged with its id, and once more when it arrives readable',async()=>{
   const f=receiver();const logged:any[]=[];

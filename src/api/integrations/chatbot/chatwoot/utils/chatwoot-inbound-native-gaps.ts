@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 
 import { classifyCachedHistoryRecord } from './chatwoot-cached-history-record';
 import { ignoresHistoryPeer } from './chatwoot-history-ingress';
-import { isBlankNativeCopy, isInboundTransportOnly, resolveInboundNativeBody } from './chatwoot-inbound-native-source';
+import {
+  inboundSourceCandidates,
+  isBlankNativeCopy,
+  isInboundTransportOnly,
+  resolveInboundNativeBody,
+} from './chatwoot-inbound-native-source';
 import {
   INBOUND_UNSUPPORTED_SKIPPED,
   InboundDelivery,
@@ -13,7 +18,7 @@ import {
   inboundTypeUnsupported,
 } from './chatwoot-inbound-queue';
 import { RECOVERY_MARKER } from './chatwoot-inbound-recovery';
-import { messageKindText, storedAt } from './chatwoot-message-kinds';
+import { isPhoneOnly, messageKindText, storedAt } from './chatwoot-message-kinds';
 
 // Native-store gaps: messages EVO stored that never got a ledger row, so the
 // ledger recovery cannot see them (album photos dropped before #181, messages
@@ -59,6 +64,7 @@ export interface NativeGapRoute {
     ignoreJids: unknown;
     enabled: boolean | null;
     importMessages: boolean | null;
+    daysLimitImportMessages?: number | null;
   };
 }
 export interface NativeGapReader {
@@ -121,6 +127,7 @@ export function nativeGapSource<T extends NativeGapRow>(rows: T[]): T | undefine
   return [...real].sort(
     (a, b) =>
       Number(isBlankNativeCopy(a)) - Number(isBlankNativeCopy(b)) ||
+      Number(isPhoneOnly(a)) - Number(isPhoneOnly(b)) ||
       size(b) - size(a) ||
       a.messageTimestamp - b.messageTimestamp ||
       a.id.localeCompare(b.id),
@@ -146,7 +153,7 @@ export function predictNativeGap(rows: NativeGapRow[], route: NativeGapRoute): N
   }
   if (!ordinary) return 'not_a_message';
   try {
-    resolveInboundNativeBody(content, payload);
+    resolveInboundNativeBody(inboundSourceCandidates(content, payload), payload);
   } catch {
     return 'blocked_ambiguous';
   }

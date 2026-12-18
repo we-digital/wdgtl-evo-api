@@ -8,7 +8,7 @@ export async function persistHistoryIngress(
   repository: any,
   instanceId: string,
   messages: any[],
-  delivery: (message: any) => InboundDelivery | null,
+  delivery: (message: any, firstTime: boolean) => InboundDelivery | null,
 ): Promise<any[]> {
   const created: any[] = [];
   for (let offset = 0; offset < messages.length; offset += HISTORY_INGRESS_BATCH_SIZE) {
@@ -37,7 +37,9 @@ export async function persistHistoryIngress(
         return true;
       });
       if (fresh.length) await tx.message.createMany({ data: fresh, skipDuplicates: true });
-      const intents = batch.map(delivery).filter((item): item is InboundDelivery => item !== null);
+      const intents = batch
+        .map((message) => delivery(message, fresh.includes(message)))
+        .filter((item): item is InboundDelivery => item !== null);
       if (intents.length) await tx.chatwootInboundDelivery.createMany({ data: intents, skipDuplicates: true });
       return fresh;
     });
@@ -45,6 +47,26 @@ export async function persistHistoryIngress(
   }
   return created;
 }
+
+/** A live message and its entry: both or none. */
+export const storeWithEntry = (repository: any, data: any, entry: InboundDelivery): Promise<any> =>
+  repository.$transaction(async (tx: any) => {
+    // A repeat after an error: the first try may have been stored after all.
+    const { id, remoteJid, fromMe } = data.key;
+    const known = await tx.message.findFirst({
+      where: {
+        instanceId: data.instanceId,
+        AND: [
+          { key: { path: ['id'], equals: id } },
+          { key: { path: ['remoteJid'], equals: remoteJid } },
+          { key: { path: ['fromMe'], equals: fromMe } },
+        ],
+      },
+    });
+    const row = known ?? (await tx.message.create({ data }));
+    await tx.chatwootInboundDelivery.createMany({ data: [entry], skipDuplicates: true });
+    return row;
+  });
 
 export function ignoresHistoryPeer(provider: { ignoreJids?: unknown }, message: any, groupsIgnore = false): boolean {
   const peers = [message.key?.remoteJid, message.key?.remoteJidAlt].filter(

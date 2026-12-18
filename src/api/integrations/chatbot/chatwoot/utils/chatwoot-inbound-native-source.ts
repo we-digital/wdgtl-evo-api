@@ -1,5 +1,6 @@
 import { normalizeStoredHistoryMessages } from './chatwoot-history-sync';
 import { InboundPayload, inboundPayloadHash } from './chatwoot-inbound-queue';
+import { isPhoneOnly } from './chatwoot-message-kinds';
 
 // Protobuf bytes reach this bridge in three JSON shapes: base64 strings (the
 // persisted native Message row), numeric-key objects (JSON of a Uint8Array, as
@@ -229,7 +230,10 @@ export function isNativeRetransmission(existing: InboundPayload[], incoming: Inb
 // Rows that can never be the content source of a message under the same key.
 export function inboundSourceCandidates<T extends InboundPayload>(sources: T[], stored: InboundPayload): T[] {
   if (stored?.messageType === 'reactionMessage') return sources;
-  return sources.filter((source) => source.messageType !== 'reactionMessage');
+  // A line "only visible on the phone" and the message that came after all are no copies of each other.
+  return sources.filter(
+    (source) => source.messageType !== 'reactionMessage' && isPhoneOnly(source) === isPhoneOnly(stored),
+  );
 }
 
 function plainTransportBody(body: InboundPayload): boolean {
