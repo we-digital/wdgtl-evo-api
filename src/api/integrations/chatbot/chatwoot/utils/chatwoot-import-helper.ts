@@ -1107,7 +1107,7 @@ class ChatwootImport {
                     : message.message?.buttonsMessage
                       ? { provider_history_buttons: retainedButtons(message.message).metadata }
                       : options.kindMarks?.has(message.id)
-                        ? { we_digital_ingress: options.kindMarks.get(message.id) }
+                        ? { we_digital_ingress: { ...options.kindMarks.get(message.id), provider: 'evo_whatsapp' } }
                         : {},
                 ),
               );

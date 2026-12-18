@@ -130,7 +130,7 @@ test('the history lane writes a poll, an invitation and a company message as tex
   const result = await service.syncStoredHistoryRecoveryBatch(instance, request, true);
   assert.equal(result.importedMessages, 5);
   assert.equal(result.placeholderMessages, 0);
-  const marks = { no_auto_reply: true };
+  const marks = { no_auto_reply: true, provider: 'evo_whatsapp' };
   assert.deepEqual(Object.fromEntries(saved), {
     'WAID:poll': ['**Poll**\nWhen?\n- Monday', { we_digital_ingress: marks }],
     'WAID:wrapped': ['**Invitation to a WhatsApp group**\nTrip', { we_digital_ingress: marks }],

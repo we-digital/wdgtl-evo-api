@@ -48,7 +48,13 @@ async function importSource(source: any[]) {
     {} as any,
     { id: 42 } as any,
     { accountId: '1' } as any,
-    { messages: source },
+    {
+      messages: source,
+      kindMarks: new Map([
+        ['native-1', { no_auto_reply: true }],
+        ['native-3', { no_auto_reply: true, quiet: true }],
+      ]),
+    },
   );
 }
 
@@ -146,6 +152,18 @@ test(
         assert.equal(await importSource(source), 121);
         const rows = await pool.query('SELECT * FROM pg_temp.messages ORDER BY created_at');
         assert.equal(rows.rowCount, 121);
+        // Chatwoot checks both the provider and the flag in Messages::ProviderNotice.
+        assert.deepEqual(rows.rows[1].content_attributes.we_digital_ingress, {
+          provider: 'evo_whatsapp',
+          no_auto_reply: true,
+        });
+        assert.deepEqual(rows.rows[3].content_attributes.we_digital_ingress, {
+          provider: 'evo_whatsapp',
+          no_auto_reply: true,
+          quiet: true,
+        });
+        assert.deepEqual(rows.rows[3].additional_attributes.quiet_group_message, { counted_user_ids: [] });
+        assert.equal(rows.rows[5].content_attributes.we_digital_ingress, undefined);
         for (const [index, row] of rows.rows.entries()) {
           assert.equal(row.source_id, `WAID:source-${index}`);
           assert.equal(row.message_type, index % 2 === 0 ? 1 : 0);
