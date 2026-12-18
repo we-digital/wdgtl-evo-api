@@ -53,6 +53,8 @@ const NAMELESS_KINDS = [
   'richResponseMessage',
   'questionResponseMessage',
 ];
+// WhatsApp sends this instead of a message it shows only on the phone (owner decision 2026-12-17: one line for it).
+export const ONLY_ON_PHONE = 'Message only visible on the phone. Open it on the phone.';
 export const CANNOT_SHOW = "Message of a kind Chatwoot can't show. Open it on the phone.";
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
@@ -199,6 +201,7 @@ const render: Record<string, (value: Value) => string | undefined> = {
   templateButtonReplyMessage: (value) => lines(value.selectedDisplayText) ?? CANNOT_SHOW,
   interactiveResponseMessage: (value) => lines(value.body?.text) ?? CANNOT_SHOW,
   listResponseMessage: (value) => lines(value.title, value.description) ?? CANNOT_SHOW,
+  placeholderMessage: () => ONLY_ON_PHONE,
   ...Object.fromEntries(WRAPPED_KINDS.map((kind) => [kind, wrapped])),
   ...Object.fromEntries(NAMELESS_KINDS.map((kind) => [kind, () => CANNOT_SHOW])),
 };
@@ -209,6 +212,7 @@ export const MESSAGE_KINDS: ReadonlySet<string> = new Set([
   ...CLIENT_KINDS,
   ...WRAPPED_KINDS,
   ...NAMELESS_KINDS,
+  'placeholderMessage',
 ]);
 
 // Disappearing-message chats wrap the message once more.
@@ -218,6 +222,18 @@ function kindOf(wrapped: any): string | undefined {
   const message = unwrap(wrapped);
   if (!message || typeof message !== 'object') return undefined;
   return [...MESSAGE_KINDS].find((kind) => message[kind] && typeof message[kind] === 'object');
+}
+
+/** A message WhatsApp shows only on the phone. */
+export const isPhoneOnly = (body: any): boolean => kindOf(body?.message) === 'placeholderMessage';
+
+/** What replaces the line above when the message itself comes after all; a file can't be added to it. */
+export function phoneOnlyReplacement(message: any): string | undefined {
+  const real = unwrap(message);
+  const content = lines(real?.conversation ?? real?.extendedTextMessage?.text) ?? messageKindText(real);
+  if (content) return chatwootMarkdown(content);
+  const caption = lines((real?.imageMessage ?? real?.videoMessage ?? real?.documentMessage)?.caption);
+  return caption && chatwootMarkdown(`${caption}\n${ONLY_ON_PHONE}`);
 }
 
 /** Readable text of such a message; undefined for every other kind. */

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { inboundTypeSkipped } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-inbound-queue';
 import {
   CANNOT_SHOW,
   MESSAGE_KINDS,
   messageKindMarks,
+  isPhoneOnly,
   messageKindText,
+  phoneOnlyReplacement,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 
 test('a poll shows its question and options, whatever the version and wrapper', () => {
@@ -187,7 +188,6 @@ test('ordinary messages and view-once media are left alone', () => {
     { conversation: 'hello' },
     { imageMessage: { caption: 'photo' } },
     { viewOnceMessageV2: { message: { imageMessage: {} } } },
-    { placeholderMessage: { type: 0 } },
   ]) {
     assert.equal(messageKindText(message), undefined);
     assert.deepEqual(messageKindMarks(message), {});
@@ -206,8 +206,13 @@ test('nothing automatic answers a kind; only company messages are quiet', () => 
     );
 });
 
-test('every kind with a text is delivered, a placeholder is skipped', () => {
-  for (const messageType of MESSAGE_KINDS) assert.equal(inboundTypeSkipped({ payload: { messageType } }), false);
-  assert.equal(inboundTypeSkipped({ payload: { messageType: 'conversation' } }), false);
-  assert.equal(inboundTypeSkipped({ payload: { messageType: 'placeholderMessage' } }), true);
+test("WhatsApp's placeholder is one line, and the message itself takes its place", () => {
+  const line = 'Message only visible on the phone. Open it on the phone.';
+  assert.equal(messageKindText({ placeholderMessage: { type: 0 }, messageContextInfo: {} }), line);
+  assert.equal(isPhoneOnly({ message: { placeholderMessage: { type: 0 } } }), true);
+  assert.equal(isPhoneOnly({ message: { conversation: 'x' } }), false);
+  assert.equal(phoneOnlyReplacement({ conversation: 'It is *ready*' }), 'It is **ready**');
+  assert.equal(phoneOnlyReplacement({ extendedTextMessage: { text: 'ready' } }), 'ready');
+  assert.equal(phoneOnlyReplacement({ imageMessage: { caption: 'passport' } }), 'passport\n' + line);
+  assert.equal(phoneOnlyReplacement({ audioMessage: {} }), undefined);
 });

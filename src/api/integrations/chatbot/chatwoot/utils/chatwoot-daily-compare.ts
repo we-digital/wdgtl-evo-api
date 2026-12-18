@@ -9,6 +9,7 @@ import {
 } from './chatwoot-inbound-native-gaps';
 import { inboundDeliveryId } from './chatwoot-inbound-queue';
 import { predictRecovery, RecoveryRow, RecoveryWriter } from './chatwoot-inbound-recovery';
+import { importDays, lateVerdict, NumberLink } from './chatwoot-late-message';
 
 // Once a night: are the messages that EVO stored also in Chatwoot? What is missing
 // goes to the history lane (silent, original time; it reads Chatwoot's owner of the
@@ -17,6 +18,8 @@ import { predictRecovery, RecoveryRow, RecoveryWriter } from './chatwoot-inbound
 //
 // Not put back on purpose: a message that had a Chatwoot id and is gone there (somebody
 // may have deleted the chat), and everything of a number with too many missing messages.
+// A number without history import (off or 0 days) is compared from its first connection on; a message outside the lines of
+// chatwoot-late-message.ts is named, not put back. Numbers that are not compared are named with the reason.
 
 export type DailyCompareMode = 'off' | 'report' | 'repair';
 // Its own cache name: the one of ChatwootService is the class name, which minify changes with every build.
@@ -68,6 +71,8 @@ export interface DailyCompareDeps {
   saveState(state: CompareState): Promise<void>;
   busy(): Promise<boolean>;
   routes(): Promise<NativeGapRoute[]>;
+  notConnected(): Promise<string[]>; // numbers without Chatwoot
+  linkOf(instanceId: string): Promise<NumberLink | null>;
   inboxOf(provider: NativeGapRoute['provider']): Promise<number | null>; // by its name, as everywhere in EVO
   /** Light rows by arrival: no message contents. */
   index(from: number, until: number, limit: number): Promise<CompareIndexRow[]>;
@@ -102,6 +107,7 @@ interface Plan {
   inboxId: number | null;
   checked: number;
   old: number;
+  before: number; // sent before the first connection of a number without import
   notShown: number;
   onlyLinkMissing: number;
   waiting: string[];
@@ -155,6 +161,7 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
   let stopped: string | null = null;
   let complete = false;
   let dropped = 0; // waiting, but too many to look at again
+  const skipped: { number: string; reason: string }[] = [];
   try {
     const last = await deps.state();
     const since = Math.max(
@@ -180,13 +187,15 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
       add(rows);
     }
     add(await slices([...carried], (part) => deps.indexOf(part)));
-    const routes = (await ask(() => deps.routes())).filter(
-      ({ provider }) => provider.enabled && provider.importMessages,
-    );
-    for (const route of routes)
-      plans.push(
-        await compareNumber(deps, limits, route, byInstance.get(route.instanceId) ?? [], since, carried, ask, slices),
-      );
+    for (const route of await ask(() => deps.routes())) {
+      if (!route.provider.enabled) {
+        skipped.push({ number: route.instanceName, reason: 'chatwoot_off' });
+        continue;
+      }
+      const rows = byInstance.get(route.instanceId) ?? [];
+      plans.push(await compareNumber(deps, limits, route, rows, since, carried, ask, slices));
+    }
+    for (const number of await ask(() => deps.notConnected())) skipped.push({ number, reason: 'no_chatwoot' });
 
     // Only now, with all numbers compared, is it clear whether something general is wrong.
     const toWrite = (plan: Plan) => (plan.held ? 0 : plan.gaps.length + plan.retries.length);
@@ -237,7 +246,14 @@ export async function runDailyCompare(deps: DailyCompareDeps, limits: typeof DAI
     deps.report('chatwoot_daily_compare_failed', { errorClass: (error as Error)?.name || 'Error', queries });
     return { ...totals, stopped: 'failed' };
   }
-  deps.report('chatwoot_daily_compare_done', { ...totals, stopped, dropped, queries, ms: deps.now() - started });
+  deps.report('chatwoot_daily_compare_done', {
+    ...totals,
+    skipped,
+    stopped,
+    dropped,
+    queries,
+    ms: deps.now() - started,
+  });
   return { ...totals, stopped };
 }
 
@@ -272,14 +288,24 @@ async function compareNumber(
   slices: <K, R>(list: K[], read: (part: K[]) => Promise<Iterable<R>>) => Promise<R[]>,
 ): Promise<Plan> {
   const groups = new Map<string, Found>();
+  // Without the import only what came after the first connection counts; with it, as before, everything of these days.
+  const imports = importDays(route.provider) > 0;
+  const link = imports ? null : await deps.linkOf(route.instanceId);
+  const verdict = (row: CompareIndexRow) =>
+    imports ? 'import' : lateVerdict(route.provider, link, row.messageTimestamp, deps.now() / 1000);
   let old = 0;
+  let before = 0;
   let inbox: { id: number; at: number } | null = null;
   for (const row of rows) {
     if (row.chatwootInboxId && (!inbox || row.messageTimestamp > inbox.at))
       inbox = { id: row.chatwootInboxId, at: row.messageTimestamp };
     if (!keyOk(row.key)) continue;
+    if (verdict(row) === 'before_first_connection') {
+      before++;
+      continue;
+    }
     // Stored now, sent long ago: the phone's old history, not a message of this day.
-    if (row.messageTimestamp * 1000 < since - limits.windowMs && !carried.has(row.id)) {
+    if (row.messageTimestamp * 1000 < since - limits.windowMs && !carried.has(row.id) && verdict(row) === 'import') {
       old++;
       continue;
     }
@@ -382,6 +408,8 @@ async function compareNumber(
   for (const { found, native, blocked } of missing) {
     const row = ledger.get(found.identity);
     if (blocked) unusual.push({ found, reason: blocked });
+    else if (found.rows.every((item) => verdict(item) === 'edge'))
+      unusual.push({ found, reason: link ? 'older_than_the_break' : 'first_connection_unknown' });
     else if (!row) {
       const source = nativeGapSource(native)!;
       gaps.push({
@@ -410,6 +438,7 @@ async function compareNumber(
     inboxId: inbox?.id ?? null,
     checked: all.length,
     old,
+    before,
     notShown,
     onlyLinkMissing: present,
     waiting: rowIds(waiting),
@@ -460,6 +489,7 @@ async function reportNumber(
     waiting: plan.waiting.length,
     notShown: plan.notShown,
     old: plan.old,
+    beforeFirstConnection: plan.before,
     held: plan.held,
     unusual: items.length,
     items: shown,

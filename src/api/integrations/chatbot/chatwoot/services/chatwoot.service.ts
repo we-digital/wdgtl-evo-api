@@ -214,6 +214,13 @@ import {
   selectChatwootPhysicalReceiverNumber,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-ingress-scope';
 import {
+  lateSince,
+  lateVerdict,
+  mayGoHistoryWay,
+  NumberLinks,
+  tryAgain,
+} from '@api/integrations/chatbot/chatwoot/utils/chatwoot-late-message';
+import {
   describeChatwootError,
   LidReconcileScheduler,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-lid-reconcile';
@@ -229,10 +236,12 @@ import {
   updateChatwootMessageJson,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-api';
 import {
+  isPhoneOnly,
   kindArrivedSoon,
   messageKindAsText,
   messageKindMarks,
   messageKindText,
+  phoneOnlyReplacement,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-message-kinds';
 import { reconcileNativeEventBinding } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-native-event-binding';
 import {
@@ -614,6 +623,7 @@ export class ChatwootService {
       this.inboundQueue.start();
       this.startInboundRetention();
       this.startDailyCompare();
+      this.startNumberLinks();
     }
     if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && process.env.CHATWOOT_BUS_URL) this.startBusOutcomes();
     if (!this.configService.get<Chatwoot>('CHATWOOT').OUTBOUND_ASYNC_ENABLED) return;
@@ -745,6 +755,15 @@ export class ChatwootService {
       },
       saveState: (state) => cache.hSet(DAILY_COMPARE_KEY, 'state', state),
       routes: () => gaps.routes(),
+      notConnected: async () =>
+        (
+          await this.prismaRepository.instance.findMany({
+            where: { Chatwoot: null },
+            select: { name: true },
+            orderBy: { name: 'asc' },
+          })
+        ).map(({ name }) => name),
+      linkOf: (instanceId) => this.numberLinks.get(instanceId),
       bodies: gaps.bodies,
       outboundIds: gaps.chatwootOutboundIds,
       chatwootSources: async (inboxId, ids) =>
@@ -6789,8 +6808,20 @@ export class ChatwootService {
       )
     )
       return { delivery: Promise.resolve(null) };
+    if (isPhoneOnly(body)) {
+      // Our own goes in silently (entryWithRow); an old one that is sent again brings nothing.
+      if (body.key.fromMe || !kindArrivedSoon(body.messageTimestamp, Date.now()))
+        return { delivery: Promise.resolve(null) };
+    }
     this.enqueueInboundAvatars(instance, body);
     const stored = await this.inboundQueue.admit(this.inboundRecord(instance, provider, body, 'pending'));
+    if (isPhoneOnly(stored.payload) && !isPhoneOnly(body))
+      return {
+        delivery: this.inboundQueue.deliverAdmitted(stored).then(async (line) => {
+          await this.replacePhoneOnly(instance, body);
+          return line;
+        }),
+      };
     if (stored.state === 'pending') this.prefetchInboundMedia(instance, body);
     return { delivery: this.inboundQueue.deliverAdmitted(stored) };
   }
@@ -6855,8 +6886,11 @@ export class ChatwootService {
     if (!instance.instanceId || messages.some((message) => message.instanceId !== instance.instanceId))
       throw new Error('InboundHistoryInstanceMismatch');
     const provider = await this.getProvider(instance);
-    const enabled =
-      this.configService.get<Chatwoot>('CHATWOOT').ENABLED && provider?.enabled && provider?.importMessages;
+    const enabled = this.configService.get<Chatwoot>('CHATWOOT').ENABLED && provider?.enabled;
+    // Without an answer the message is stored all the same; the nightly comparison names it if it got no entry.
+    const link = enabled ? await this.numberLinks.get(instance.instanceId).catch((): null => null) : null;
+    const now = Date.now() / 1000;
+    let edge = 0;
     const settings = await this.prismaRepository.setting.findUnique({ where: { instanceId: instance.instanceId } });
     const normalized = enabled
       ? await normalizeStoredHistoryMessages(
@@ -6871,20 +6905,67 @@ export class ChatwootService {
         .filter((body) => !ignoresHistoryPeer(provider, body, settings?.groupsIgnore))
         .map((body: any) => body.historyIngressIdentity),
     );
-    const days = Number(provider?.daysLimitImportMessages);
-    const since = Date.now() / 1000 - (Number.isFinite(days) && days > 0 ? days : 0) * 86400;
-    return persistHistoryIngress(this.prismaRepository, instance.instanceId, messages, (body) =>
-      enabled &&
-      body.messageTimestamp >= since &&
-      (messageKindText(body.message) === undefined
-        ? this.isDurableInboundBody(body)
-        : this.isDurableLiveBody(body) && kindArrivedSoon(body.messageTimestamp, Date.now())) &&
-      !isInboundTransportOnly(body) &&
-      allowed.has(inboundDeliveryId(instance.instanceId, body)) &&
-      !ignoresHistoryPeer(provider, body, settings?.groupsIgnore)
-        ? this.inboundRecord(instance, provider, body, 'history_pending')
-        : null,
+    const inTime = (body: any, firstTime: boolean) => {
+      const verdict = lateVerdict(provider, link, body.messageTimestamp, now, firstTime);
+      if (verdict === 'edge') edge++;
+      return verdict === 'import' || verdict === 'late';
+    };
+    const saved = await persistHistoryIngress(
+      this.prismaRepository,
+      instance.instanceId,
+      messages,
+      (body, firstTime) =>
+        enabled &&
+        (messageKindText(body.message) === undefined
+          ? this.isDurableInboundBody(body)
+          : this.isDurableLiveBody(body) && kindArrivedSoon(body.messageTimestamp, Date.now())) &&
+        !isInboundTransportOnly(body) &&
+        allowed.has(inboundDeliveryId(instance.instanceId, body)) &&
+        !ignoresHistoryPeer(provider, body, settings?.groupsIgnore) &&
+        inTime(body, firstTime)
+          ? this.inboundRecord(instance, provider, body, 'history_pending')
+          : null,
     );
+    if (edge)
+      this.logger.warn(
+        JSON.stringify({ event: 'chatwoot_late_message_left_out', instanceId: instance.instanceId, count: edge }),
+      );
+    return saved;
+  }
+
+  /** From when on EVO must keep the messages of a history package, in seconds. */
+  public async lateMessagesSince(instance: InstanceDto): Promise<number> {
+    return lateSince(await tryAgain(() => this.numberLinks.get(instance.instanceId)).catch((): null => null));
+  }
+
+  /** The message itself came after the line "only visible on the phone": it takes the place of the line. */
+  public async replacePhoneOnly(instance: InstanceDto, body: any, pausesMs?: number[]): Promise<void> {
+    const content = isPhoneOnly(body) ? undefined : phoneOnlyReplacement(body.message);
+    if (content)
+      await tryAgain(() => this.eventWhatsapp('messages.edit', instance, { key: body.key, text: content }), pausesMs);
+    this.logger.info(
+      JSON.stringify({ event: 'whatsapp_phone_only_came_later', instanceId: instance.instanceId, shown: !!content }),
+    );
+  }
+
+  /**
+   * The entry that is stored together with a live message: of one whose first try failed, and of our own message that
+   * only the phone shows. That one goes the silent way: nobody has to read or answer it.
+   */
+  public async entryWithRow(instance: InstanceDto, body: any, failed: boolean): Promise<InboundDelivery | null> {
+    const silent = isPhoneOnly(body) && body.key?.fromMe === true;
+    if (!failed && !silent) return null;
+    if (isPhoneOnly(body) && !kindArrivedSoon(body.messageTimestamp, Date.now())) return null;
+    if (!this.isDurableLiveBody(body) || isInboundTransportOnly(body)) return null;
+    const provider = await this.getProvider(instance);
+    if (!provider?.enabled || chatwootIgnoresJid(provider.ignoreJids, body?.key?.remoteJid)) return null;
+    if (
+      await isChatwootOutboundEcho(body, (id) =>
+        isRetainedChatwootOutboundMessageId(this.prismaRepository, instance.instanceId, id),
+      )
+    )
+      return null;
+    return this.inboundRecord(instance, provider, body, silent ? 'history_pending' : 'pending');
   }
 
   private inboundRecord(instance: InstanceDto, provider: ChatwootModel, body: any, state: string): InboundDelivery {
@@ -7068,6 +7149,40 @@ export class ChatwootService {
     if (!isDeepStrictEqual(await read(), rows)) throw new Error('InboundReceiverChangedDuringConfirmation');
   }
 
+  // When each number was connected, for the late messages (chatwoot-late-message.ts).
+  private numberLinksValue: NumberLinks | null = null;
+  public get numberLinks(): NumberLinks {
+    if (!this.numberLinksValue) {
+      const cache = new CacheService(new CacheEngine(this.configService, 'numberLinks').getEngine());
+      this.numberLinksValue = new NumberLinks({
+        get: (id) => cache.hGet('chatwoot', id),
+        set: (id, link) => cache.hSet('chatwoot', id, link),
+        seed: async (id) => {
+          const row = await this.prismaRepository.instance.findUnique({
+            where: { id },
+            select: { ownerJid: true, createdAt: true, updatedAt: true, Chatwoot: { select: { createdAt: true } } },
+          });
+          const since = [row?.createdAt, row?.Chatwoot?.createdAt].map((date) => date?.getTime());
+          if (!row?.ownerJid || !row.updatedAt || since.some((time) => !time)) return null;
+          const firstAt = Math.floor(Math.max(...since) / 1000);
+          return { firstAt, lastAt: Math.max(firstAt, Math.floor(row.updatedAt.getTime() / 1000)) };
+        },
+      });
+    }
+    return this.numberLinksValue;
+  }
+
+  private numberLinksTimer: NodeJS.Timeout | null = null;
+  private startNumberLinks() {
+    if (this.numberLinksTimer) return;
+    this.numberLinksTimer = setInterval(() => {
+      for (const instance of Object.values(this.waMonitor.waInstances) as any[])
+        if (instance?.connectionStatus?.state === 'open' && instance.instanceId && instance.localChatwoot?.enabled)
+          void this.numberLinks.beat(instance.instanceId).catch(() => undefined);
+    }, 60_000);
+    this.numberLinksTimer.unref?.();
+  }
+
   private async deliverQueuedHistory(item: InboundDelivery) {
     const instance: InstanceDto = { instanceId: item.instanceId, instanceName: item.instanceName };
     const native = await this.prismaRepository.instance.findUnique({
@@ -7079,7 +7194,11 @@ export class ChatwootService {
       !native ||
       native.name !== item.instanceName ||
       !provider?.enabled ||
-      !provider.importMessages ||
+      !mayGoHistoryWay(
+        provider,
+        provider.importMessages ? null : await this.numberLinks.get(item.instanceId),
+        Number((item.payload as any).messageTimestamp),
+      ) ||
       provider.id !== item.providerId ||
       this.inboundProviderFingerprint(provider) !== item.providerFingerprint
     )
@@ -7144,6 +7263,15 @@ export class ChatwootService {
       !(await this.inboundStore.bindInbox(item.id, item.leaseOwner, Number(inbox.id)))
     )
       throw new Error('InboundDestinationChanged');
+    // Our own message that only the phone shows opens no new chat.
+    if (item.fromMe && isPhoneOnly(source)) {
+      const chat = await this.pgClient.query(
+        `SELECT 1 FROM provider_conversation_bindings
+         WHERE account_id=$1 AND inbox_id=$2 AND provider='whatsapp' AND peer=ANY($3::text[]) LIMIT 1`,
+        [Number(provider.accountId), Number(inbox.id), [item.peer, (normalized.messages[0].key as any).remoteJid]],
+      );
+      if (!chat.rows.length) throw new Error('InboundHistoryRouteIgnored');
+    }
     const destination = historyRecoveryDestination(provider.accountId, inbox.id);
     // The existing v2 importer proves identity/content and physical media, and
     // uses silent historical writes. Never route this through live callbacks.
@@ -8781,6 +8909,15 @@ export class ChatwootService {
     return `chatwoot_avatar:${jid}`;
   }
 
+  // Its own cache with a fixed name: the name of this.cache is the class name, which minify changes with every build,
+  // so each release asked WhatsApp for every picture again.
+  private avatarMarkersValue: CacheService | null = null;
+  private get avatarMarkers(): CacheService {
+    return (this.avatarMarkersValue ??= new CacheService(
+      new CacheEngine(this.configService, 'chatwoot-avatars').getEngine(),
+    ));
+  }
+
   private syncableWaInstance(instance: InstanceDto): any | null {
     const waInstance = this.waMonitor.waInstances[instance.instanceName] as any;
     return typeof waInstance?.fetchProfilePictureForSync === 'function' ? waInstance : null;
@@ -8806,7 +8943,7 @@ export class ChatwootService {
       {
         readMarker: async (jid) => {
           try {
-            const value = await this.cache.get(ChatwootService.avatarMarkerKey(jid));
+            const value = await this.avatarMarkers.get(ChatwootService.avatarMarkerKey(jid));
             const marker = typeof value === 'string' ? JSON.parse(value) : value;
             return marker && typeof marker.checkedAt === 'number' ? (marker as AvatarMarker) : null;
           } catch {
@@ -8815,7 +8952,7 @@ export class ChatwootService {
         },
         writeMarker: async (jid, marker) => {
           const ttlSeconds = Math.ceil((ChatwootService.avatarRefreshMs() * 2) / 1000);
-          await this.cache.set(ChatwootService.avatarMarkerKey(jid), JSON.stringify(marker), ttlSeconds);
+          await this.avatarMarkers.set(ChatwootService.avatarMarkerKey(jid), JSON.stringify(marker), ttlSeconds);
         },
         peekPicture: async (jid) => (await this.syncableWaInstance(instance)?.peekProfilePictureForSync(jid)) ?? null,
         fetchPicture: async (jid) => {
@@ -9013,7 +9150,7 @@ export class ChatwootService {
     for (const row of candidates) {
       let marker: AvatarMarker | null = null;
       try {
-        const value = await this.cache.get(ChatwootService.avatarMarkerKey(row.jid));
+        const value = await this.avatarMarkers.get(ChatwootService.avatarMarkerKey(row.jid));
         marker = typeof value === 'string' ? JSON.parse(value) : value;
       } catch {
         marker = null;
@@ -10251,7 +10388,11 @@ export class ChatwootService {
     }
     try {
       const provider = await this.getProvider(instance);
-      if (!provider?.importMessages) {
+      // Late messages from the queue also go to a number without the import.
+      const link = historyIngress && !provider?.importMessages ? await this.numberLinks.get(instance.instanceId) : null;
+      const allowed = (settings: ChatwootModel) =>
+        data.messages.every(({ message }) => mayGoHistoryWay(settings, link, Number(message.messageTimestamp)));
+      if (!provider || !allowed(provider)) {
         throw new BadRequestException(`Chatwoot message import is disabled for ${instance.instanceName}`);
       }
       const inbox = await this.getStoredHistoryRecoveryInbox(provider);
@@ -10653,7 +10794,7 @@ export class ChatwootService {
         const current = await this.prismaRepository.chatwoot.findUnique({ where: { instanceId: instance.instanceId } });
         if (
           !current?.enabled ||
-          !current.importMessages ||
+          !allowed(current) ||
           this.inboundProviderFingerprint(current) !== this.inboundProviderFingerprint(provider) ||
           normalized.messages.some((message) => ignoresHistoryPeer(current, message, settings?.groupsIgnore))
         )
