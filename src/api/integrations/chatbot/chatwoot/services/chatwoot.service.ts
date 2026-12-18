@@ -17,6 +17,7 @@ import {
   ChatwootHistorySyncDto,
 } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
 import { postgresClient } from '@api/integrations/chatbot/chatwoot/libs/postgres.client';
+import { albumQuoteAnchor } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-album-quote';
 import {
   buildChatwootOutboundProvenance,
   validateChatwootAutoReplyBinding,
@@ -5875,6 +5876,14 @@ export class ChatwootService {
         const message = await this.getMessageByKeyId(instance, stanzaId, { remoteJid: msg?.key?.remoteJid });
         if (message?.chatwootMessageId) {
           inReplyTo = message.chatwootMessageId;
+        } else if (message?.messageType === 'albumMessage' && msg?.key?.fromMe === false) {
+          // A missing preview must never block ingestion of a reply.
+          inReplyTo = await albumQuoteAnchor(
+            this.prismaRepository.message,
+            message,
+            msg.key.remoteJid,
+            instance.instanceId,
+          ).catch(() => null);
         }
         quoteText = whatsappReplyQuoteSnapshotText(msg, message?.message);
         quoteParticipant = this.quoteParticipant(instance, msg, message);
