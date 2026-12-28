@@ -227,6 +227,7 @@ import {
 import { PairingLog } from './pairing-log';
 import { persistNativeForwardMessage } from './persist-native-forward-message';
 import { RecentOutboundMessages } from './recent-outbound-messages';
+import { describeRetryRequest } from './retry-request-log';
 import { SendRecipientCache } from './send-recipient-cache';
 import { StanzaTrace, traceBaileysLogger } from './stanza-trace';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
@@ -1205,6 +1206,12 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     this.eventHandler(clientGeneration);
+
+    // A device could not decrypt our message and shows "Waiting for this message".
+    this.client.ws.on('CB:receipt,type:retry', (node) => {
+      const entry = describeRetryRequest(node, this.client?.user);
+      if (entry) this.logger.warn(JSON.stringify({ ...entry, instanceId: this.instanceId }));
+    });
 
     this.client.ws.on('CB:call', (packet) => {
       console.log('CB:call', packet);
