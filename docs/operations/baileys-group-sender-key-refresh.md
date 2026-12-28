@@ -27,10 +27,12 @@ also had to be refreshed.
 Production uses the controlled public fork [we-digital/Baileys](https://github.com/we-digital/Baileys), not an untracked
 working-tree patch:
 
-- release: [`wdgtl-v7.0.0-rc.9.4`](https://github.com/we-digital/Baileys/releases/tag/wdgtl-v7.0.0-rc.9.4)
-- package version: `7.0.0-rc.9-wdgtl.4`
-- fork commit: `1e4e955a5e4b4beda7e37f9efee57ef9193e52cd`
-- upstream base: `v7.0.0-rc.9` / `cb8b3717aaede47460ba700651ee936f268c0ce4`
+- release: [`wdgtl-v7.3.1.1`](https://github.com/we-digital/Baileys/releases/tag/wdgtl-v7.3.1.1)
+- package version: `7.3.1-wdgtl.1`
+- fork commit: `4edb29936cf565243d0646d8085453da308c2876` (branch `wdgtl/7.3`)
+- upstream base: `v7.3.1` / `0a8550e56691ac99b1ca35d4f06cf5bd87c38132`
+- what the fork still carries, and what upstream 7.3.1 covers: `FORK_NOTES.md` in the fork
+- previous production pin, for rollback: `wdgtl-v7.0.0-rc14.8` (`7.0.0-rc14-wdgtl.8`)
 - release asset SHA-512 is pinned by `package-lock.json`
 
 The release implements six compatibility and recovery paths:
@@ -78,7 +80,7 @@ The production flag is owned by `we-digital/bbc-devops` in `droplets/evo/runtime
 1. Set `BAILEYS_FORCE_GROUP_SENDER_KEY_REFRESH=true` in the production runtime environment.
 2. Verify `package.json` and `package-lock.json` point to the immutable controlled release asset above.
 3. Build and deploy the Evolution API image containing the compatibility layer.
-4. Confirm the container package reports `7.0.0-rc.9-wdgtl.4` and the recovery log appears on the next group send.
+4. Confirm the container package reports `7.3.1-wdgtl.1` and the recovery log appears on the next group send.
 5. Send a new test message and verify it on the affected primary mobile and linked devices. Old placeholders cannot be
    repaired because their ciphertext was already delivered without an available key.
 6. Roll back the application image first if runtime errors appear. The prior image uses the same auth/database state.
