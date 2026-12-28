@@ -929,8 +929,12 @@ export class BaileysStartupService extends ChannelStartupService {
     await this.applyNativeWhatsappEdit(edit.key, edit.message, edit.timestamp);
   }
 
-  private async getMessage(key: proto.IMessageKey, full = false) {
-    if (!full) {
+  // `sameDirection` is for Baileys' own lookups: it resends what this returns for a retry
+  // receipt, so a message we received must never answer a key that says we sent it
+  // (GHSA-mchp-4q3r-rw7m; upstream asks getMessage to match `fromMe`).
+  private async getMessage(key: proto.IMessageKey, full = false, sameDirection = false) {
+    const direction = sameDirection && typeof key?.fromMe === 'boolean' ? key.fromMe : null;
+    if (!full && direction !== false) {
       // Baileys resends from here (participant-hash recovery, retry receipts).
       // A message sent moments ago may not be in the database yet.
       const recent = this.recentOutboundMessages?.get(key?.id);
@@ -938,11 +942,13 @@ export class BaileysStartupService extends ChannelStartupService {
     }
     try {
       // Use raw SQL to avoid JSON path issues
-      const webMessageInfo = (await this.prismaRepository.$queryRaw`
+      const stored = (await this.prismaRepository.$queryRaw`
         SELECT * FROM "Message"
         WHERE "instanceId" = ${this.instanceId}
         AND "key"->>'id' = ${key.id}
       `) as proto.IWebMessageInfo[];
+      const webMessageInfo =
+        direction === null ? stored : stored.filter((row) => Boolean((row.key as any)?.fromMe) === direction);
 
       if (full) {
         return webMessageInfo[0];
@@ -1139,7 +1145,10 @@ export class BaileysStartupService extends ChannelStartupService {
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: async (key) => (await this.getMessage(key, false, true)) as Promise<proto.IMessage>,
+      // History a member shares with this number when it joins a group arrives as one
+      // encrypted bundle; Baileys opens it and hands the messages to messaging-history.set.
+      autoImportGroupHistory: this.configService.get<BaileysConfig>('BAILEYS').AUTO_IMPORT_GROUP_HISTORY,
       ...browserOptions,
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,

@@ -85,6 +85,14 @@ export class CacheService {
     }
   }
 
+  /** Field names of a hash that start with `prefix`. Unlike the reads above, a failure is thrown. */
+  async hFields(key: string, prefix: string): Promise<string[]> {
+    if (!this.cache) {
+      return [];
+    }
+    return this.cache.hFields(key, prefix);
+  }
+
   async deleteAll(appendCriteria?: string) {
     if (!this.cache) {
       return;

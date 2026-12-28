@@ -2,6 +2,8 @@ import { CacheService } from '@api/services/cache.service';
 import { Logger } from '@config/logger.config';
 import { AuthenticationCreds, AuthenticationState, initAuthCreds, proto, SignalDataTypeMap } from 'baileys';
 
+import { authKeyFieldPrefix, authKeyIdsOfType } from './auth-state-key-ids';
+
 export async function useMultiFileAuthStateRedisDb(
   instanceName: string,
   cache: CacheService,
@@ -81,6 +83,9 @@ export async function useMultiFileAuthStateRedisDb(
           }
 
           await Promise.all(tasks);
+        },
+        listIds: async function* (type: string) {
+          yield* authKeyIdsOfType(type, await cache.hFields(instanceName, authKeyFieldPrefix(type)));
         },
       },
     },
