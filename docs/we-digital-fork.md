@@ -1719,5 +1719,37 @@ What EVO needed:
   (GHSA-mchp-4q3r-rw7m): a retry receipt for a message we received never gets our stored copy.
 
 Rollback is the previous application image. Stored sessions stay readable by `rc14`: upstream's
-migration matrix and rollback check cover it, and they pass on the fork commit. Open: the
-`message-secret` entries are not pruned yet, they grow with every sent and received message.
+migration matrix and rollback check cover it, and they pass on the fork commit.
+
+### Message secrets are pruned by age
+
+Baileys writes one `message-secret` record for every sent, received and history-synced message that
+carries a secret, and deletes one only when its message or chat is deleted on WhatsApp. In production
+that is one record for about 80% of the `Message` rows: 9 to 12 thousand a working day over all
+numbers, about 200 bytes each in the instance's Redis hash (measured 2026-12-28).
+
+`src/utils/auth-state-message-secret-sweep.ts` deletes the records of messages older than
+`BAILEYS_MESSAGE_SECRET_RETENTION_DAYS` (default 30, `0` = keep forever, sweep off). The age is the
+message's send time, which Baileys stores in the record (`timestampS`), so a history sync of old
+messages does not stay either. A record whose `expiresAtS` has passed (a status, a disappearing
+message) goes too: Baileys no longer answers from it. A record without a send time, or one that does
+not parse, is kept and counted.
+
+Why 30 days: the store is the only source of a secret for minutes (an edit is possible for about 15
+minutes; a message sent moments ago may not be in the database yet). For anything older Baileys asks
+`getMessage` when the record is missing, and that reads the secret from the `Message` row, so a late
+poll vote, event reply or encrypted reaction still decrypts.
+
+How it runs: both Redis-backed auth states schedule their instance hash once per process
+(`removeCreds` cancels). First run 10 to 40 minutes after the instance's auth state is first loaded,
+then every 6 hours; one instance at a time. A run reads `HSCAN … MATCH message-secret-* COUNT 200`
+pages with a 20 ms pause, deletes with `HDEL` in batches of 200, and stops after 20 000 deletes or 60
+seconds; the next run goes on from the same cursor. It deletes only fields of the `message-secret`
+type: the type is checked again on each field before the delete. The file fallback of the Prisma auth
+state (Redis off) is not swept.
+
+Log: one `message_secret_sweep` line per instance and run with `seen`, `deleted`, `kept`, `undated`,
+`unreadable`, `days`, `complete`, `ms` (`kept` is the size of the store), or
+`message_secret_sweep_failed`.
+
+Upstream: remove this sweep if Baileys gets its own age limit for `message-secret`.

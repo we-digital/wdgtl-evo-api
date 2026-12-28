@@ -8,6 +8,7 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { authKeyFieldPrefix, authKeyIdsOfType } from './auth-state-key-ids';
+import { messageSecretSweeper } from './auth-state-message-secret-sweep';
 
 const fixFileName = (file: string): string | undefined => {
   if (!file) {
@@ -151,6 +152,8 @@ export default async function useMultiFileAuthStatePrisma(
   async function removeCreds(): Promise<any> {
     const cacheConfig = configService.get<CacheConf>('CACHE');
 
+    messageSecretSweeper.cancel(sessionId);
+
     // Redis
     try {
       if (cacheConfig.REDIS.ENABLED) {
@@ -172,6 +175,12 @@ export default async function useMultiFileAuthStatePrisma(
   if (!creds) {
     creds = initAuthCreds();
     await writeData(creds, 'creds');
+  }
+
+  // Baileys never deletes the secrets of old messages: a background sweep of the Redis hash does.
+  // The file fallback is not swept.
+  if (configService.get<CacheConf>('CACHE').REDIS.ENABLED) {
+    messageSecretSweeper.schedule(sessionId, cache, logger);
   }
 
   return {
