@@ -7,6 +7,8 @@ import { AuthenticationState, BufferJSON, initAuthCreds, WAProto as proto } from
 import fs from 'fs/promises';
 import path from 'path';
 
+import { authKeyFieldPrefix, authKeyIdsOfType } from './auth-state-key-ids';
+
 const fixFileName = (file: string): string | undefined => {
   if (!file) {
     return undefined;
@@ -202,6 +204,14 @@ export default async function useMultiFileAuthStatePrisma(
           }
           await Promise.all(tasks);
         },
+        // Only the Redis hash can name its records: the file names of the fallback are lossy.
+        ...(configService.get<CacheConf>('CACHE').REDIS.ENABLED
+          ? {
+              listIds: async function* (type: string) {
+                yield* authKeyIdsOfType(type, await cache.hFields(sessionId, authKeyFieldPrefix(type)));
+              },
+            }
+          : {}),
       },
     },
     saveCreds: () => {

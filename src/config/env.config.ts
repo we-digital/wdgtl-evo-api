@@ -31,6 +31,7 @@ export type Log = {
 
 export type BaileysConfig = {
   FORCE_GROUP_SENDER_KEY_REFRESH: boolean;
+  AUTO_IMPORT_GROUP_HISTORY: boolean;
   // Instance names that skip the forced refresh while it is on (a per-number trial).
   FORCE_GROUP_SENDER_KEY_REFRESH_SKIP: string[];
 };
@@ -767,6 +768,7 @@ export class ConfigService {
       },
       BAILEYS: {
         FORCE_GROUP_SENDER_KEY_REFRESH: process.env?.BAILEYS_FORCE_GROUP_SENDER_KEY_REFRESH === 'true',
+        AUTO_IMPORT_GROUP_HISTORY: process.env?.BAILEYS_AUTO_IMPORT_GROUP_HISTORY !== 'false',
         FORCE_GROUP_SENDER_KEY_REFRESH_SKIP: (process.env?.BAILEYS_FORCE_GROUP_SENDER_KEY_REFRESH_SKIP || '')
           .split(',')
           .map((name) => name.trim())

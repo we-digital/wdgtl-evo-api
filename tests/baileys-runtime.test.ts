@@ -8,15 +8,21 @@ import test from 'node:test';
 const baileysRoot = path.dirname(require.resolve('baileys/package.json'));
 const lib = (file: string) => fs.readFileSync(path.join(baileysRoot, 'lib', file), 'utf8');
 
-test('pinned Baileys loads from CommonJS, including its Rust bridge', () => {
+test('pinned Baileys loads from CommonJS, including its Rust core and libsignal 7', () => {
   const baileys = require('baileys');
   assert.equal(typeof baileys.makeWASocket, 'function');
-  assert.equal(typeof require('whatsapp-rust-bridge').expandAppStateKeys, 'function');
+  assert.equal(typeof baileys.decryptMessageAddon, 'function');
+  // Neither package exports its package.json, so read the hoisted copies next to baileys.
+  const installed = (name: string) =>
+    JSON.parse(fs.readFileSync(path.join(baileysRoot, '..', name, 'package.json'), 'utf8'));
+  assert.equal(typeof require('baileys-core'), 'object');
+  assert.match(installed('baileys-core').version, /^0\.\d+\./);
+  assert.match(installed('libsignal').version, /^7\./);
 });
 
 test('pinned Baileys is the we:Digital fork with group sender-key repair', () => {
   const pkg = require('baileys/package.json');
-  assert.match(pkg.version, /-wdgtl\.\d+$/);
+  assert.match(pkg.version, /^7\.\d+\.\d+-wdgtl\.\d+$/);
   assert.match(lib('Socket/messages-send.js'), /repairGroupSenderKeyDistribution/);
 });
 
@@ -29,10 +35,14 @@ test('pinned Baileys drops spoofed self-only protocol messages (GHSA-qvv5-jq5g-4
   assert.match(lib('Utils/process-message.js'), /dropping spoofed self-only protocolMessage/);
 });
 
-test('pinned Baileys keeps both Signal LRU caches bounded and timer-free', () => {
-  for (const file of ['Signal/lid-mapping.js', 'Signal/libsignal.js']) {
-    const source = lib(file);
-    assert.match(source, /max: 10000,\s*ttlAutopurge: false/, file);
-    assert.doesNotMatch(source, /ttlAutopurge: true/, file);
-  }
+test('pinned Baileys keeps the LID mapping cache bounded and timer-free', () => {
+  // Baileys 7 has no migrated-session cache in Signal/libsignal.js any more.
+  const source = lib('Signal/lid-mapping.js');
+  assert.match(source, /max: 10000,\s*ttlAutopurge: false/);
+  assert.doesNotMatch(source, /ttlAutopurge: true/);
+});
+
+test('pinned Baileys opens shared group history and keeps message secrets for edits', () => {
+  assert.match(lib('Socket/messages-recv.js'), /importGroupHistoryBundle/);
+  assert.match(lib('Utils/messages.js'), /messageSecret/);
 });

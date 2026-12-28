@@ -50,6 +50,30 @@ test('a stored message is still read from the database', async () => {
   assert.deepEqual(await wa.getMessage({ id: 'TEXT', remoteJid: group, fromMe: true }), { conversation: 'hello' });
 });
 
+test('a lookup for Baileys answers only with a message of the same direction', async () => {
+  const received = { key: { id: 'X', remoteJid: group, fromMe: false }, message: { conversation: 'from a client' } };
+  const sent = { key: { id: 'X', remoteJid: group, fromMe: true }, message: { conversation: 'ours' } };
+  // A retry receipt names a message we received as if we had sent it: nothing to resend.
+  assert.equal(await service([received]).getMessage({ id: 'X', remoteJid: group, fromMe: true }, false, true), undefined);
+  assert.deepEqual(await service([received, sent]).getMessage({ id: 'X', remoteJid: group, fromMe: true }, false, true), {
+    conversation: 'ours',
+  });
+  // The parent of an edit or a poll vote that somebody else sent is still found.
+  assert.deepEqual(await service([received]).getMessage({ id: 'X', remoteJid: group, fromMe: false }, false, true), {
+    conversation: 'from a client',
+  });
+  // A just-sent copy is ours: it never answers a key that says somebody else sent it.
+  const wa = service([]);
+  wa.recentOutboundMessages = new RecentOutboundMessages();
+  wa.recentOutboundMessages.remember({ key: { id: 'X', remoteJid: group, fromMe: true }, message: reaction });
+  assert.equal(await wa.getMessage({ id: 'X', remoteJid: group, fromMe: false }, false, true), undefined);
+  assert.deepEqual(await wa.getMessage({ id: 'X', remoteJid: group, fromMe: true }, false, true), reaction);
+  // EVO's own lookups keep finding a message whatever the key says.
+  assert.deepEqual(await service([received]).getMessage({ id: 'X', remoteJid: group, fromMe: true }), {
+    conversation: 'from a client',
+  });
+});
+
 test('recent outbound copies expire and stay bounded', () => {
   let now = 0;
   const recent = new RecentOutboundMessages(1000, 2, () => now);

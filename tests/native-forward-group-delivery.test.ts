@@ -198,7 +198,7 @@ test('installed Baileys preserves stored JSON native image bytes and pointers th
 });
 
 test('real installed Signal reproduces linked-only readability and restored SKDM makes fresh primary readable', async () => {
-  const { initAuthCreds } = await import('baileys');
+  const { initAuthCreds, addTransactionCapability } = await import('baileys');
   const { makeLibSignalRepository } = await import('baileys/lib/Signal/libsignal.js');
   const logger: any = {
     trace() {},
@@ -214,16 +214,19 @@ test('real installed Signal reproduces linked-only readability and restored SKDM
     const values = new Map<string, any>();
     return {
       creds: initAuthCreds(),
-      keys: {
-        get: async (type: string, ids: string[]) =>
-          Object.fromEntries(ids.map((id) => [id, values.get(`${type}:${id}`)])),
-        set: async (data: any) => {
-          for (const [type, entries] of Object.entries(data))
-            for (const [id, value] of Object.entries(entries)) values.set(`${type}:${id}`, value);
+      // The socket wraps its key store the same way before the Signal repository sees it.
+      keys: addTransactionCapability(
+        {
+          get: async (type: string, ids: string[]) =>
+            Object.fromEntries(ids.map((id) => [id, values.get(`${type}:${id}`)])) as any,
+          set: async (data: any) => {
+            for (const [type, entries] of Object.entries(data))
+              for (const [id, value] of Object.entries(entries)) values.set(`${type}:${id}`, value);
+          },
         },
-        transaction: async (work: () => Promise<any>) => work(),
-        isInTransaction: () => false,
-      },
+        logger,
+        { maxCommitRetries: 1, delayBetweenTriesMs: 1 },
+      ),
     } as any;
   }
   const senderAuth = auth();

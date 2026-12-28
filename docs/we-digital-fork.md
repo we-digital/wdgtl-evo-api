@@ -1695,3 +1695,29 @@ that never reached EVO, for example while a number was logged out.
 
 What is reported but not put back (report mode, or too many missing) is not looked at again the next night, also not
 after the switch to repair; that takes `evo-redeliver.js` (bbc-devops).
+
+## Baileys 7.3.1 (2026-12-28)
+
+The pinned Baileys moved from `7.0.0-rc14-wdgtl.8` to `7.3.1-wdgtl.1` (fork release `wdgtl-v7.3.1.1`,
+upstream `v7.3.1` plus the fork patches upstream does not have). Baileys 7 is ESM-only and loads
+through Node's `require(esm)`; its Signal layer is libsignal 7 with the `baileys-core` WASM core.
+
+What it changes for messages in Chatwoot:
+
+- Group history that a member shares with a newly added number (`messageHistoryBundle`) is opened and
+  goes through the existing `messaging-history.set` lane. Switch: `BAILEYS_AUTO_IMPORT_GROUP_HISTORY`
+  (default on).
+- Baileys keeps the secret of every message it sends in the `message-secret` key type, so an edit
+  made on the phone to a message that was sent from Chatwoot can be decrypted.
+
+What EVO needed:
+
+- Both Redis-backed auth states offer `keys.listIds` (`src/utils/auth-state-key-ids.ts`). Baileys
+  uses it to drop message secrets when a chat is cleared or deleted. `sender-key` and
+  `sender-key-memory` share a prefix, so the helper tells them apart.
+- `getMessage` for a resend answers only with a message of the asked direction
+  (GHSA-mchp-4q3r-rw7m): a retry receipt for a message we received never gets our stored copy.
+
+Rollback is the previous application image. Stored sessions stay readable by `rc14`: upstream's
+migration matrix and rollback check cover it, and they pass on the fork commit. Open: the
+`message-secret` entries are not pruned yet, they grow with every sent and received message.

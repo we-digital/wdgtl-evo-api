@@ -119,8 +119,9 @@ test('persisted base64 media key is decoded for authenticated stock receipts wit
     const iv = encrypted.find((child: any) => child.tag === 'enc_iv').content;
     return aesDecryptGCM(payload, retryKey, iv, Buffer.from(original.key.id));
   };
-  const incorrect = await encryptMediaRetryRequest(original.key, original.message.imageMessage.mediaKey as any, own);
-  assert.throws(() => decrypt(incorrect));
+  // Baileys 7.3 reads a media key stored as base64 text itself; older builds derived a wrong retry key from it.
+  const fromText = await encryptMediaRetryRequest(original.key, original.message.imageMessage.mediaKey as any, own);
+  assert.equal(proto.ServerErrorReceipt.decode(decrypt(fromText)).stanzaId, original.key.id);
   const refresh = input.refresh;
   input.refresh = async (message: any) => {
     assert(Buffer.isBuffer(message.message.imageMessage.mediaKey));
