@@ -2304,6 +2304,22 @@ export class BaileysStartupService extends ChannelStartupService {
       const readChatToUpdate: Record<string, true> = {}; // {remoteJid: true}
       // MessageUpdate rows of this event, written in one statement at the end.
       const messageUpdates: any[] = [];
+      const saveSingleUpdate = async (row: any) => {
+        try {
+          await this.prismaRepository.messageUpdate.createMany({ data: [row] });
+        } catch (error) {
+          this.logger.warn(
+            JSON.stringify({
+              event: 'message_update_row_failed',
+              instanceId: this.instanceId,
+              providerMessageId: row.keyId,
+              messageId: row.messageId,
+              errorClass: error?.name || 'Error',
+              errorCode: error?.code,
+            }),
+          );
+        }
+      };
       // Messages the phone owner read, per chat: one read of each chat, after the loop.
       const ownerReads = new Map<string, { rows: OwnerReadRow[]; readTimestamp: number }>();
 
@@ -2414,6 +2430,7 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           let findMessage: any;
+          let storedMessages: any[] = [];
           const configDatabaseData = this.configService.get<Database>('DATABASE').SAVE_DATA;
           if (configDatabaseData.HISTORIC || configDatabaseData.NEW_MESSAGE) {
             // Use raw SQL to avoid JSON path issues
@@ -2435,6 +2452,7 @@ export class BaileysStartupService extends ChannelStartupService {
               LIMIT 5
             `) as any[];
             findMessage = messages[0] || null;
+            storedMessages = messages;
 
             if (messages.length && status[update.status] === status[4] && !key.fromMe && key.remoteJid) {
               const rows = await this.ownerReadRowsOfChat(messages, key.remoteJid);
@@ -2452,11 +2470,32 @@ export class BaileysStartupService extends ChannelStartupService {
             message.messageId = findMessage.id;
           }
 
+          // A receipt from another device of our own number can come without a chat address.
+          // Its chat and direction are then those of the stored message, if only one chat has it.
+          let historyKey: { remoteJid?: string; fromMe?: boolean } | undefined = key;
+          if (!key.remoteJid) {
+            const storedChats = new Set(storedMessages.map((row) => row.key?.remoteJid));
+            historyKey = storedChats.size === 1 ? findMessage.key : undefined;
+            if (!historyKey?.remoteJid) {
+              this.logger.warn(
+                JSON.stringify({
+                  event: 'message_update_without_chat',
+                  instanceId: this.instanceId,
+                  providerMessageId: key.id,
+                }),
+              );
+            }
+          }
+          const historyJid = historyKey?.remoteJid === 'status@broadcast' ? undefined : historyKey?.remoteJid;
+          const saveHistory = historyJid && this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE;
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars
+          const { message: _msg, ...messageData } = message;
+          const historyRow = { ...messageData, remoteJid: historyJid, fromMe: historyKey?.fromMe };
+
           if (update.message === null && update.status === undefined) {
             this.sendDataWebhook(Events.MESSAGES_DELETE, { ...key, status: 'DELETED' });
 
-            if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE)
-              await this.prismaRepository.messageUpdate.create({ data: message });
+            if (saveHistory) await saveSingleUpdate(historyRow);
 
             if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
               this.chatwootService.eventWhatsapp(
@@ -2490,21 +2529,19 @@ export class BaileysStartupService extends ChannelStartupService {
 
           this.sendDataWebhook(Events.MESSAGES_UPDATE, message);
 
-          if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE) {
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            const { message: _msg, ...messageData } = message;
-            messageUpdates.push(messageData);
-          }
+          if (saveHistory) messageUpdates.push(historyRow);
+          // Prisma reads an undefined remoteJid as "any chat".
+          if (!historyJid) continue;
 
           const existingChat = await this.prismaRepository.chat.findFirst({
-            where: { instanceId: this.instanceId, remoteJid: message.remoteJid },
+            where: { instanceId: this.instanceId, remoteJid: historyJid },
             select: { id: true, unreadMessages: true },
           });
 
           // Receipts (mostly delivery acks of our own sends) rarely change the
           // unread count: write and announce the chat only when it does.
           if (existingChat && existingChat.unreadMessages !== 0) {
-            const chatToInsert = { remoteJid: message.remoteJid, instanceId: this.instanceId, unreadMessages: 0 };
+            const chatToInsert = { remoteJid: historyJid, instanceId: this.instanceId, unreadMessages: 0 };
 
             this.sendDataWebhook(Events.CHATS_UPSERT, [chatToInsert]);
             if (this.configService.get<Database>('DATABASE').SAVE_DATA.CHATS) {
@@ -2522,14 +2559,21 @@ export class BaileysStartupService extends ChannelStartupService {
         try {
           await this.prismaRepository.messageUpdate.createMany({ data: messageUpdates });
         } catch (error) {
-          this.logger.warn(
-            JSON.stringify({
-              event: 'message_update_batch_failed',
-              instanceId: this.instanceId,
-              rows: messageUpdates.length,
-              errorClass: error?.name || 'Error',
-            }),
-          );
+          // The statement writes all rows or none. When the data of a row was refused, write them
+          // one by one; when the database did not answer, more calls would not help.
+          const rowRefused =
+            error?.name === 'PrismaClientValidationError' || (/^P20/.test(error?.code) && error.code !== 'P2024');
+          if (!rowRefused) {
+            this.logger.warn(
+              JSON.stringify({
+                event: 'message_update_batch_failed',
+                instanceId: this.instanceId,
+                rows: messageUpdates.length,
+                errorClass: error?.name || 'Error',
+              }),
+            );
+          }
+          for (const row of rowRefused ? messageUpdates : []) await saveSingleUpdate(row);
         }
       }
 

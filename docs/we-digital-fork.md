@@ -1,3 +1,21 @@
+## Status history of receipts without a chat address (2026-12-29)
+
+A receipt from another device of our own number can come without `recipient`.
+Baileys then emits `messages.update` with `{ id, fromMe: true }` and no `remoteJid`.
+The `MessageUpdate` row and the unread-counter lookup take the chat and direction
+from the stored message with that id. When rows in different chats carry the id,
+nothing is guessed: no row, no counter, one `message_update_without_chat` line.
+An address given by the receipt is used as before, and webhooks are unchanged.
+
+The rows of one event are still one `createMany`. When the data of a row is refused
+(Prisma validation error or `P20xx`, except the pool timeout `P2024`), the rows are
+written one by one and each refused one is logged as `message_update_row_failed`.
+`message_update_batch_failed` now means that the database did not take the statement
+for another reason. The lines carry ids only. No schema, index or environment change.
+Regression: `tests/whatsapp-message-update-batch.test.ts`; set
+`MESSAGE_UPDATE_TEST_DATABASE_URI` (a migrated throwaway PostgreSQL) to repeat it with
+the real Prisma client. Rollback is the previous immutable application image.
+
 ## Request-local group roster enrichment (2026-10-29)
 
 `BaileysStartupService.findParticipants` replaces per-participant Contact scans
