@@ -93,6 +93,27 @@ export class CacheService {
     return this.cache.hFields(key, prefix);
   }
 
+  /** One scan page of the hash fields that start with `prefix`, values as stored. A failure is thrown. */
+  async hScan(
+    key: string,
+    cursor: number,
+    prefix: string,
+    count: number,
+  ): Promise<{ cursor: number; entries: [field: string, value: string][] }> {
+    if (!this.cache) {
+      return { cursor: 0, entries: [] };
+    }
+    return this.cache.hScan(key, cursor, prefix, count);
+  }
+
+  /** Deletes these fields of a hash in one call. A failure is thrown. */
+  async hDeleteFields(key: string, fields: string[]): Promise<number> {
+    if (!this.cache) {
+      return 0;
+    }
+    return this.cache.hDeleteFields(key, fields);
+  }
+
   async deleteAll(appendCriteria?: string) {
     if (!this.cache) {
       return;

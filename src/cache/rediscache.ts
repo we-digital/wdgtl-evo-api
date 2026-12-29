@@ -82,14 +82,30 @@ export class RedisCache implements ICache {
     }
   }
 
+  // The prefix is matched literally: escape what a Redis glob would read as a pattern.
+  private prefixMatch(prefix: string) {
+    return `${prefix.replace(/[\\*?[\]]/g, '\\$&')}*`;
+  }
+
   async hFields(key: string, prefix: string) {
     const fields: string[] = [];
-    // The prefix is matched literally: escape what a Redis glob would read as a pattern.
-    const match = `${prefix.replace(/[\\*?[\]]/g, '\\$&')}*`;
+    const match = this.prefixMatch(prefix);
     for await (const { field } of this.client.hScanIterator(this.buildKey(key), { MATCH: match, COUNT: 500 })) {
       fields.push(field);
     }
     return [...new Set(fields)];
+  }
+
+  async hScan(key: string, cursor: number, prefix: string, count: number) {
+    const page = await this.client.hScan(this.buildKey(key), cursor, { MATCH: this.prefixMatch(prefix), COUNT: count });
+    return {
+      cursor: Number(page.cursor),
+      entries: page.tuples.map(({ field, value }): [string, string] => [field, value]),
+    };
+  }
+
+  async hDeleteFields(key: string, fields: string[]) {
+    return fields.length ? await this.client.hDel(this.buildKey(key), fields) : 0;
   }
 
   async deleteAll(appendCriteria?: string) {

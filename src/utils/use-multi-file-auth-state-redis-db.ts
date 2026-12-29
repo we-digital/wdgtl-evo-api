@@ -3,6 +3,7 @@ import { Logger } from '@config/logger.config';
 import { AuthenticationCreds, AuthenticationState, initAuthCreds, proto, SignalDataTypeMap } from 'baileys';
 
 import { authKeyFieldPrefix, authKeyIdsOfType } from './auth-state-key-ids';
+import { messageSecretSweeper } from './auth-state-message-secret-sweep';
 
 export async function useMultiFileAuthStateRedisDb(
   instanceName: string,
@@ -40,6 +41,7 @@ export async function useMultiFileAuthStateRedisDb(
   };
 
   async function removeCreds(): Promise<any> {
+    messageSecretSweeper.cancel(instanceName);
     try {
       logger.warn({ action: 'redis.delete', instanceName });
 
@@ -50,6 +52,9 @@ export async function useMultiFileAuthStateRedisDb(
   }
 
   const creds: AuthenticationCreds = (await readData('creds')) || initAuthCreds();
+
+  // Baileys never deletes the secrets of old messages: a background sweep of this hash does.
+  messageSecretSweeper.schedule(instanceName, cache, logger);
 
   return {
     state: {

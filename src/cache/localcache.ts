@@ -87,6 +87,27 @@ export class LocalCache implements ICache {
     return data ? Object.keys(data).filter((field) => field.startsWith(prefix)) : [];
   }
 
+  // The local hash is one object: a scan is a single page.
+  async hScan(key: string, _cursor: number, prefix: string) {
+    const data = (LocalCache.localCache.get(this.buildKey(key)) ?? {}) as Record<string, string>;
+    const entries = Object.entries(data).filter(([field]) => field.startsWith(prefix)) as [string, string][];
+    return { cursor: 0, entries };
+  }
+
+  async hDeleteFields(key: string, fields: string[]) {
+    const data = LocalCache.localCache.get(this.buildKey(key)) as object;
+    if (!data) return 0;
+    let deleted = 0;
+    for (const field of fields) {
+      if (field in data) {
+        delete data[field];
+        deleted += 1;
+      }
+    }
+    if (deleted) LocalCache.localCache.set(this.buildKey(key), data);
+    return deleted;
+  }
+
   async hDelete(key: string, field: string) {
     try {
       const data = LocalCache.localCache.get(this.buildKey(key)) as object;

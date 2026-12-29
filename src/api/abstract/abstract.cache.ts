@@ -18,5 +18,19 @@ export interface ICache {
   /** Field names of a hash that start with `prefix`. */
   hFields(key: string, prefix: string): Promise<string[]>;
 
+  /**
+   * One scan page of the hash fields that start with `prefix`, with their values as stored.
+   * Start with cursor 0; the scan is over when the cursor comes back as 0. A failure is thrown.
+   */
+  hScan(
+    key: string,
+    cursor: number,
+    prefix: string,
+    count: number,
+  ): Promise<{ cursor: number; entries: [field: string, value: string][] }>;
+
+  /** Deletes these fields of a hash in one call. A failure is thrown. */
+  hDeleteFields(key: string, fields: string[]): Promise<number>;
+
   deleteAll(appendCriteria?: string): Promise<number>;
 }
